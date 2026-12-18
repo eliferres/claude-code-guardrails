@@ -57,9 +57,11 @@ curl-piped-into-a-shell, `git reset --hard`, `git clean -f`) and refuses with
 the shape it caught and the safe way to do the same job. One exact command can
 be allowlisted; a shape cannot.
 
-Each rule is matched twice: against the command as written, and against the
-same command parsed the way the shell would and written back in one spelling.
-That reading removes quotes and backslashes (`'rm'`, `r\m`, `$'-rf'`), splits
+Each rule is matched against the command parsed the way the shell would and
+written back in one spelling, scrubbing explanatory arguments to non-executing
+commands (such as `echo chmod 0777 file`) and quoted multi-word prose while
+keeping executable commands and substitutions intact. When a command cannot be
+parsed, rules fall back to the raw text. That reading removes quotes and backslashes (`'rm'`, `r\m`, `$'-rf'`), splits
 on an unquoted `$IFS`, expands a glob (`/bin/r[m]`) or a brace list or range
 (`{rm,-rf,x}`, `{r..r}m`) in the command word, drops the directory (`/bin/rm`),
 wrappers (`env`, `command`, `sudo`, `nohup`) and leading `VAR=value` words,
@@ -396,8 +398,9 @@ are blocked, it is that you can still prove, months later, that they are.
   `echo '...' | bash`, a `bash <<EOF` heredoc), the string `env -S` splits into
   a command, a `coproc`, the body of a function defined with `function f { ...; }`,
   and a command run by `timeout`, `xargs` or `find -exec`. Arguments are parsed
-  for `rm` and `git` only; every other rule matches its pattern against the text
-  and the normalized command.
+  for `rm` and `git` only; every other rule matches its pattern against the
+  normalized command, falling back to the raw text only when the command cannot
+  be parsed.
 - A `cd` after `&&` is followed as if it ran, so when a command before it fails
   (`false && cd sub; echo x > guardrails.json`), a later write lands in the
   folder before the `cd` while the guard checks the folder after it.

@@ -929,8 +929,11 @@ every_exit 0 "82 safe chmod commands and quoted mentions pass" \
   "chmod --reference=ref 777" \
   'echo "chmod 0777"' \
   'echo "chmod 0777 file"' \
+  "echo chmod 0777 file" \
   'echo "rm -rf /tmp/something else"' \
-  'git commit -m "fix chmod 0777 bug"'
+  'git commit -m "fix chmod 0777 bug"' \
+  "printf '%s\n' chmod 0777 file" \
+  "grep chmod 0777 README.md"
 
 every_exit 2 "83 blanket git add spellings are refused" \
   "git add :/" \
@@ -971,6 +974,7 @@ every_exit 0 "84 specific git add paths and globs pass" \
   "git add -- '*.py'" \
   'git commit -m "avoid git add :/"' \
   'echo "git add . now"' \
+  "echo git add . now" \
   "git add --dry-run ." \
   "git add -n ." \
   "git add -nv -A"

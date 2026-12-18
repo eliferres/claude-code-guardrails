@@ -3,7 +3,7 @@
 import os
 import re
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from .config import config_path, guard_config
 from .decisions import deny, hook_input
@@ -26,6 +26,15 @@ QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 BRACE_EXPRESSION = re.compile(r"(?<![\\$])\{[^{}\s]*(,|\.\.)[^{}\s]*\}")
 
 
+def rule_command_names(rule: Dict[str, Any]) -> Optional[List[str]]:
+    if rule.get("commands"):
+        return [str(name).lower() for name in rule["commands"]]
+    match = RULE_COMMANDS.match(rule["pattern"])
+    if not match:
+        return None
+    return [name.lower() for name in match.group(1).split("|")]
+
+
 def names_ruled_command(rule: Dict[str, Any], command: str) -> bool:
     """For a command the careful reading could not parse: does its raw text, with
     quotes and backslashes dropped, name a command the rule covers? A rule with
@@ -35,54 +44,23 @@ def names_ruled_command(rule: Dict[str, Any], command: str) -> bool:
     is refused rather than passed."""
     if BRACE_EXPRESSION.search(QUOTED.sub("", command)):
         return True
-    if rule.get("commands"):
-        raw_names = rule["commands"]
-    else:
-        match = RULE_COMMANDS.match(rule["pattern"])
-        if not match:
-            return True
-        raw_names = match.group(1).split("|")
+    raw_names = rule_command_names(rule)
+    if not raw_names:
+        return True
     names = "|".join(re.escape(name) for name in raw_names)
     return bool(re.search(r"(?i)\b(%s)\b" % names, re.sub(r"[\\'\"]", "", command)))
 
 
-PROSE_CHARS = set(" \t\n|;&<>()")
-
-
-def strip_quoted_prose(normalized: str) -> str:
-    """Replace multi-word or operator-bearing single-quoted shlex arguments with ''
-    so explanatory text like `echo "chmod 0777 file"` does not trip command rules,
-    while single-token quoted arguments like `git add '*'` and `git add ':/'` stay
-    visible. Nested scripts (`sh -c`, `eval`) are already expanded unquoted after `;`."""
-    out: List[str] = []
-    i, n = 0, len(normalized)
-    while i < n:
-        if normalized[i] != "'":
-            out.append(normalized[i])
-            i += 1
-            continue
-        start = i
-        body: List[str] = []
-        while i < n:
-            if normalized[i] == "'":
-                end = normalized.find("'", i + 1)
-                if end < 0:
-                    out.append(normalized[start:])
-                    return "".join(out)
-                body.append(normalized[i + 1:end])
-                i = end + 1
-                if normalized.startswith('"\'"', i):
-                    body.append("'")
-                    i += 3
-                    continue
-                break
-            break
-        joined = "".join(body)
-        if "$(" in joined or "`" in joined:
-            out.append(normalized[start:i])
-        else:
-            out.append("''" if any(ch in PROSE_CHARS for ch in joined) else normalized[start:i])
-    return "".join(out)
+def ruled_command_set(rules: List[Dict[str, Any]]) -> Optional[Set[str]]:
+    """All command names covered by the configured rules, or None if any rule has
+    a catch-all pattern whose target command cannot be extracted."""
+    names: Set[str] = set()
+    for rule in rules:
+        extracted = rule_command_names(rule)
+        if not extracted:
+            return None
+        names.update(extracted)
+    return names
 
 
 def command_guard() -> None:
@@ -94,15 +72,17 @@ def command_guard() -> None:
     cwd = payload.get("cwd")
     cwd = os.path.realpath(cwd) if isinstance(cwd, str) and os.path.isabs(cwd) else None
     config = guard_config("command_guard")
+    rules = config.get("rules") or []
     allowlist = config.get("allowlist") or []
     # When normalized_command() parses the shell line, match rules only against its
-    # executable commands (with quoted multi-word prose stripped); nested scripts
-    # (`sh -c`, `eval`) are already expanded unquoted after `;`. Fall back to raw text
-    # only when the command did not parse, so unparseable text still fails closed.
-    normalized = normalized_command(command)
-    spellings = [strip_quoted_prose(normalized)] if normalized is not None else [flat]
+    # executable commands (scrubbing arguments to non-executing commands and quoted
+    # multi-word prose); nested scripts (`sh -c`, `eval`) are expanded unquoted after
+    # `;`. Fall back to raw text only when the command did not parse, so unparseable
+    # text still fails closed.
+    normalized = normalized_command(command, keep_args_for=ruled_command_set(rules))
+    spellings = [normalized] if normalized is not None else [flat]
 
-    for rule in config.get("rules") or []:
+    for rule in rules:
         blocks = rule["blocks"]
         if not any(re.search(rule["pattern"], text) for text in spellings):
             if normalized is not None or not names_ruled_command(rule, command):
