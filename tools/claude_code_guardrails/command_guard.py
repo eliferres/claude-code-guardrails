@@ -3,7 +3,7 @@
 import os
 import re
 import sys
-from typing import Dict, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from .config import config_path, guard_config
 from .decisions import deny, hook_input
@@ -26,17 +26,41 @@ QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 BRACE_EXPRESSION = re.compile(r"(?<![\\$])\{[^{}\s]*(,|\.\.)[^{}\s]*\}")
 
 
-def names_ruled_command(rule: Dict[str, str], command: str) -> bool:
-    """For a command the careful reading could not parse: does its raw text, with
-    quotes and backslashes dropped, name a command the rule covers? A rule whose
-    pattern does not open with command names counts as named, and so does a
-    brace expression the shell would expand, which can hide a name ({r,}m is
-    rm), so an unreadable command is refused rather than passed."""
+def rule_command_names(rule: Dict[str, Any]) -> Optional[List[str]]:
+    if rule.get("commands"):
+        return [str(name).lower() for name in rule["commands"]]
     match = RULE_COMMANDS.match(rule["pattern"])
-    if not match or BRACE_EXPRESSION.search(QUOTED.sub("", command)):
+    if not match:
+        return None
+    return [name.lower() for name in match.group(1).split("|")]
+
+
+def names_ruled_command(rule: Dict[str, Any], command: str) -> bool:
+    """For a command the careful reading could not parse: does its raw text, with
+    quotes and backslashes dropped, name a command the rule covers? A rule with
+    an explicit `commands` list checks those names; otherwise the names are read
+    from the start of its pattern. A rule with neither, or a brace expression the
+    shell would expand ({r,}m is rm), counts as named, so an unreadable command
+    is refused rather than passed."""
+    if BRACE_EXPRESSION.search(QUOTED.sub("", command)):
         return True
-    names = "|".join(re.escape(name) for name in match.group(1).split("|"))
+    raw_names = rule_command_names(rule)
+    if not raw_names:
+        return True
+    names = "|".join(re.escape(name) for name in raw_names)
     return bool(re.search(r"(?i)\b(%s)\b" % names, re.sub(r"[\\'\"]", "", command)))
+
+
+def ruled_command_set(rules: List[Dict[str, Any]]) -> Optional[Set[str]]:
+    """All command names covered by the configured rules, or None if any rule has
+    a catch-all pattern whose target command cannot be extracted."""
+    names: Set[str] = set()
+    for rule in rules:
+        extracted = rule_command_names(rule)
+        if not extracted:
+            return None
+        names.update(extracted)
+    return names
 
 
 def command_guard() -> None:
@@ -48,15 +72,17 @@ def command_guard() -> None:
     cwd = payload.get("cwd")
     cwd = os.path.realpath(cwd) if isinstance(cwd, str) and os.path.isabs(cwd) else None
     config = guard_config("command_guard")
+    rules = config.get("rules") or []
     allowlist = config.get("allowlist") or []
-    # Each rule is matched against the command as written and in its normalized
-    # spelling; the allowlist reads only the command as written. With no normalized
-    # spelling the command could not be read, and the raw text alone would pass
-    # `rm -r x -f` behind anything that breaks the reading.
-    normalized = normalized_command(command)
-    spellings = [flat] + ([normalized] if normalized else [])
+    # When normalized_command() parses the shell line, match rules only against its
+    # executable commands (scrubbing arguments to non-executing commands and quoted
+    # multi-word prose); nested scripts (`sh -c`, `eval`) are expanded unquoted after
+    # `;`. Fall back to raw text only when the command did not parse, so unparseable
+    # text still fails closed.
+    normalized = normalized_command(command, keep_args_for=ruled_command_set(rules))
+    spellings = [normalized] if normalized is not None else [flat]
 
-    for rule in config.get("rules") or []:
+    for rule in rules:
         blocks = rule["blocks"]
         if not any(re.search(rule["pattern"], text) for text in spellings):
             if normalized is not None or not names_ruled_command(rule, command):

@@ -5,11 +5,13 @@ Four guards for Claude Code that refuse dangerous commands, protected writes, co
 Bash and Python 3.9+, nothing else.
 
 [![ci](https://github.com/eliferres/claude-code-guardrails/actions/workflows/ci.yml/badge.svg)](https://github.com/eliferres/claude-code-guardrails/actions/workflows/ci.yml)
-![license](https://img.shields.io/badge/license-MIT-blue.svg)
-![python](https://img.shields.io/badge/python-3.9%2B-blue.svg)
-![dependencies](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
+![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
+![python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)
+![dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
 
 <img src="demo/terminal.svg" width="660" alt="Terminal session showing command-guard blocking a recursive force-delete, allowing the one allowlisted build-cache path, and still blocking a neighbour path one directory deeper.">
+
+The [fde-agent-skills](https://github.com/eliferres/fde-agent-skills) library documents the working methods behind this tool and its sibling tools as agent skills.
 
 ## Install
 
@@ -55,9 +57,11 @@ curl-piped-into-a-shell, `git reset --hard`, `git clean -f`) and refuses with
 the shape it caught and the safe way to do the same job. One exact command can
 be allowlisted; a shape cannot.
 
-Each rule is matched twice: against the command as written, and against the
-same command parsed the way the shell would and written back in one spelling.
-That reading removes quotes and backslashes (`'rm'`, `r\m`, `$'-rf'`), splits
+Each rule is matched against the command parsed the way the shell would and
+written back in one spelling, scrubbing explanatory arguments to non-executing
+commands (such as `echo chmod 0777 file`) and quoted multi-word prose while
+keeping executable commands and substitutions intact. When a command cannot be
+parsed, rules fall back to the raw text. That reading removes quotes and backslashes (`'rm'`, `r\m`, `$'-rf'`), splits
 on an unquoted `$IFS`, expands a glob (`/bin/r[m]`) or a brace list or range
 (`{rm,-rf,x}`, `{r..r}m`) in the command word, drops the directory (`/bin/rm`),
 wrappers (`env`, `command`, `sudo`, `nohup`) and leading `VAR=value` words,
@@ -87,10 +91,10 @@ track of after a brace group, branch, `eval` or `source`.
 | Rule | Refuses | Why |
 | --- | --- | --- |
 | `recursive-force-delete` | `rm -rf` and its flag spellings, outside the temp folders | removes a tree with no confirmation and no undo |
-| `blanket-git-stage` | `git add -A`, `git add .` | sweeps up secrets, local state files and unrelated edits |
-| `wide-chmod` | `chmod -R`, `777`, `666`, `a+w`, `o+w` | quietly opens up every file under a tree |
+| `blanket-git-stage` | `git add -A`, `--all`, `.`, `./`, `:/`, `'*'`, `*`, `**`, `**/*`, `./*`, `:/*` | sweeps up secrets, local state files and unrelated edits |
+| `wide-chmod` | `chmod -R` / `--recursive`, octal modes ending in `2`, `3`, `6`, `7` (`0777`, `4777`, `2777`, `1777`, `666`), symbolic `a` or `o` granting `w` (`a+rwx`, `ugo+w`, `o+w`) | quietly opens up files to everyone or a whole tree |
 | `force-push-protected` | `git push --force` naming `main` or `master` | rewrites history other people have already pulled |
-| `curl-pipe-to-shell` | `curl` or `wget` piped into a shell | executes code nobody read |
+| `curl-pipe-to-shell` | `curl` or `wget` piped (even via `tee` or `cat`) or process-substituted (`<(...)`) into a shell, `source`/`.`, or stdin `python`/`node`/`perl`/`ruby` | executes code nobody read |
 | `git-reset-hard` | `git reset --hard` | throws away uncommitted work with no recovery path |
 | `git-clean-force` | `git clean -f` | deletes untracked files git never had a copy of |
 | `shell-write-protected` | a redirect, `tee`, `sed -i`, `cp` or `mv` into a file the lock protects | the lock sees the Write, Edit and MultiEdit tools; a shell write would go around it |
@@ -394,8 +398,9 @@ are blocked, it is that you can still prove, months later, that they are.
   `echo '...' | bash`, a `bash <<EOF` heredoc), the string `env -S` splits into
   a command, a `coproc`, the body of a function defined with `function f { ...; }`,
   and a command run by `timeout`, `xargs` or `find -exec`. Arguments are parsed
-  for `rm` and `git` only; every other rule matches its pattern against the text
-  and the normalized command.
+  for `rm` and `git` only; every other rule matches its pattern against the
+  normalized command, falling back to the raw text only when the command cannot
+  be parsed.
 - A `cd` after `&&` is followed as if it ran, so when a command before it fails
   (`false && cd sub; echo x > guardrails.json`), a later write lands in the
   folder before the `cd` while the guard checks the folder after it.

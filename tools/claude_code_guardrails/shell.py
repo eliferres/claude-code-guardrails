@@ -322,6 +322,30 @@ def rm_long_flag(arg: str) -> str:
     named = [option for option in RM_LONG_OPTIONS if option.startswith(name)]
     return RM_LONG_FLAGS.get(named[0], "") if len(named) == 1 else ""
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+INTERPRETERS = SHELLS | {"eval", "source", ".", "node", "perl", "ruby"}
+EXEC_LAUNCHERS = {
+    "find", "xargs", "parallel", "ssh", "watch", "timeout", "strace", "ltrace",
+    "su", "doas", "runuser", "setsid", "script", "expect", "docker", "podman",
+    "kubectl", "tmux", "screen", "flock", "entr", "caffeinate", "at", "batch",
+    "osascript",
+}
+PROSE_CHARS = set(" \t\n|;&<>()")
+PIPELINE_BREAK_OPS = {";", "&&", "||", "&", "(", ")", "`", "\n"} | RESERVED_WORDS
+PIPE_OPS = {"|", "|&"}
+
+
+def is_interpreter(name: str) -> bool:
+    return name in INTERPRETERS or bool(re.fullmatch(r"python(?:\d+(?:\.\d+)*)?", name))
+
+
+def _quote_arg(arg: str, *, strip_prose: bool, strip_plain: bool) -> str:
+    if "$(" in arg or "`" in arg:
+        return shlex.quote(arg)
+    if strip_plain:
+        return "''"
+    if strip_prose and any(ch in PROSE_CHARS for ch in arg):
+        return "''"
+    return shlex.quote(arg)
 
 
 def canonical_rm_args(args: List[str]) -> List[str]:
@@ -353,7 +377,8 @@ def nested_script(name: str, args: List[str]) -> Optional[str]:
     return None
 
 
-def render_command(words: List[str], depth: int) -> str:
+def render_command(words: List[str], depth: int, *, keep_args_for: Optional[Set[str]] = None,
+                   pipes_to_exec: bool = False) -> str:
     name, args = words[0], words[1:]
     if name in ("rm", "git"):
         # The shell expands a brace list before either reads it: rm -{r,f} is rm -r -f.
@@ -362,33 +387,57 @@ def render_command(words: List[str], depth: int) -> str:
         args = canonical_rm_args(args)
     elif name == "git":
         args = canonical_git_args(args)
-    text = " ".join(shlex.quote(word) for word in [name] + args)
     script = nested_script(name, args)
-    if script and depth < 3:
-        inner = normalized_command(script, depth + 1)
+    keep_plain = (
+        keep_args_for is None
+        or pipes_to_exec
+        or name in keep_args_for
+        or name in EXEC_LAUNCHERS
+        or is_interpreter(name)
+    )
+    strip_prose = (
+        keep_args_for is not None
+        and not pipes_to_exec
+        and name not in EXEC_LAUNCHERS
+        and not (is_interpreter(name) and script is None)
+    )
+    rendered_args = [
+        _quote_arg(word, strip_prose=strip_prose, strip_plain=not keep_plain)
+        for word in args
+    ]
+    text = " ".join([shlex.quote(name)] + rendered_args)
+    if script:
+        if depth >= 3:
+            raise ValueError("nested script exceeds depth limit")
+        inner = normalized_command(script, depth + 1, keep_args_for=keep_args_for)
+        if inner is None:
+            raise ValueError("unreadable nested script")
         if inner:
             text += " ; " + inner
     return text
 
 
-def normalized_command(command: str, depth: int = 0) -> Optional[str]:
-    """The command rendered back to one line from its normalized tokens, so the
-    configured rule patterns can be matched against it as well as the raw text.
-    rm and git get their arguments in one spelling too, and the text a shell -c or
-    eval runs is appended, read the same way. None when the command does not parse."""
-    try:
-        tokens = command_tokens(command)
-    except ValueError:
-        return None
+def _segment_command_name(segment: List[Tuple[str, str]]) -> str:
+    target_next = False
+    for kind, text in segment:
+        if kind == "word" and not target_next:
+            return text
+        target_next = kind == "redirect"
+    return ""
+
+
+def _render_segment(segment: List[Tuple[str, str]], depth: int, *,
+                    keep_args_for: Optional[Set[str]], pipes_to_exec: bool) -> str:
     parts: List[str] = []
     words: List[str] = []
     target_next = False
-    for kind, text in tokens:
+    for kind, text in segment:
         if kind == "word" and not target_next:
             words.append(text)
             continue
         if words:
-            parts.append(render_command(words, depth))
+            parts.append(render_command(words, depth, keep_args_for=keep_args_for,
+                                        pipes_to_exec=pipes_to_exec))
             words = []
         if kind == "word":
             parts.append(shlex.quote(text))  # a redirect's target
@@ -396,8 +445,61 @@ def normalized_command(command: str, depth: int = 0) -> Optional[str]:
             parts.append(";" if text == "\n" else text)
         target_next = kind == "redirect"
     if words:
-        parts.append(render_command(words, depth))
+        parts.append(render_command(words, depth, keep_args_for=keep_args_for,
+                                    pipes_to_exec=pipes_to_exec))
     return " ".join(parts)
+
+
+def normalized_command(command: str, depth: int = 0, *,
+                       keep_args_for: Optional[Set[str]] = None) -> Optional[str]:
+    """The command rendered back to one line from its normalized tokens, so the
+    configured rule patterns can be matched against executable commands without
+    raw-text false positives. rm and git get their arguments in one spelling too,
+    and the text a shell -c or eval runs is appended, read the same way. When
+    keep_args_for is given, arguments to non-executing commands (not piped into a
+    shell or interpreter) and multi-word quoted prose are scrubbed to '' while
+    keeping command substitutions intact. None when the command does not parse."""
+    try:
+        tokens = command_tokens(command)
+        out: List[str] = []
+        pipeline: List[Tuple[Optional[str], List[Tuple[str, str]]]] = []
+        current: List[Tuple[str, str]] = []
+        pending_pipe: Optional[str] = None
+
+        def flush_pipeline() -> None:
+            nonlocal pipeline, current, pending_pipe
+            if current:
+                pipeline.append((pending_pipe, current))
+                current, pending_pipe = [], None
+            if not pipeline:
+                return
+            names = [_segment_command_name(seg) for _, seg in pipeline]
+            for idx, (pipe_op, seg) in enumerate(pipeline):
+                if pipe_op is not None:
+                    out.append(pipe_op)
+                downstream = names[idx + 1:]
+                pipes_to_exec = any(
+                    is_interpreter(n) or n in EXEC_LAUNCHERS for n in downstream if n
+                )
+                out.append(_render_segment(seg, depth, keep_args_for=keep_args_for,
+                                           pipes_to_exec=pipes_to_exec))
+            pipeline = []
+
+        for kind, text in tokens:
+            if kind == "op" and text in PIPELINE_BREAK_OPS:
+                flush_pipeline()
+                out.append(";" if text == "\n" else text)
+            elif kind == "op" and text in PIPE_OPS:
+                if current:
+                    pipeline.append((pending_pipe, current))
+                    current = []
+                pending_pipe = text
+            else:
+                current.append((kind, text))
+        flush_pipeline()
+        return " ".join(out)
+    except ValueError:
+        return None
 
 
 def reassigned_names(command: str) -> FrozenSet[str]:

@@ -3,11 +3,12 @@
 
 make_project() {
   local dir
-  dir="$(mktemp -d "${TMPDIR:-/tmp}/guardrails-fixture.XXXXXX")"
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/guardrails-fixture.XXXXXX")" || return 1
+  [ -n "$dir" ] && [ -d "$dir" ] || return 1
   # Resolve through the same realpath the guards use: on macOS $TMPDIR lives under
   # a /var symlink that resolves to /private/var, so an unresolved path here would
   # never match the guard's (already-resolved) target path in test assertions.
-  dir="$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$dir")"
+  dir="$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$dir")" || return 1
   mkdir -p "$dir/rules" "$dir/notes"
   printf 'team rules\n' > "$dir/rules/team-rules.md"
   printf 'scratch\n' > "$dir/notes/scratch.md"
@@ -24,8 +25,8 @@ make_project() {
       },
       {
         "id": "blanket-git-stage",
-        "pattern": "\\bgit\\s+(-C\\s+\\S+\\s+)*add\\s+([^|;&]*\\s)?(-A|--all|\\.|\\./)(\\s|$)",
-        "blocks": "blanket staging (git add -A / git add .), which sweeps up secrets, local state files and unrelated edits",
+        "pattern": "\\bgit\\s+(?:-C\\s+\\S+\\s+)*add(?=\\s)(?!(?:(?!\\s--(?:\\s|$))[^|;&])*\\s(?:-[a-zA-Z]*n[a-zA-Z]*|--dry-run)(?=\\s|$))\\s+(?:[^|;&]*\\s)?(?:-A|--all|(['\"]?)(?:\\.(?:/\\*?)?|:/\\*?|\\*(?:\\*(?:/\\*)?)?)\\1)(?=\\s|$)",
+        "blocks": "blanket staging (git add -A / . / :/ / '*'), which sweeps up secrets, local state files and unrelated edits",
         "instead": "stage the files you changed by name: git add src/thing.py tests/test_thing.py"
       },
       {
@@ -36,8 +37,9 @@ make_project() {
       },
       {
         "id": "curl-pipe-to-shell",
-        "pattern": "\\b(curl|wget)\\b[^|;&]*\\|\\s*(sudo\\s+)?(ba|z|k)?sh\\b",
-        "blocks": "piping a downloaded script straight into a shell, which executes code nobody read",
+        "commands": ["curl", "wget"],
+        "pattern": "(?:\\b(?:curl|wget)\\b(?:[^|;&'\"]|(?<!\\|)\\|(?!\\|)&?|'[^']*'|\"[^\"]*\")*(?<!\\|)\\|(?!\\|)&?\\s*(?:(?:sudo|env)\\s+)*(?:(?:ba|z|k|da)?sh\\b|(?:python(?:\\d+(?:\\.\\d+)*)?|node|perl|ruby)\\b(?!\\s+(?:-[Vh]\\b|--version\\b|--help\\b))(?:\\s+-[a-zA-Z0-9]+)*\\s*(?:-(?:\\s|$|[|;&)])|$|[|;&)]))|\\b(?:(?:ba|z|k|da)?sh|source|python(?:\\d+(?:\\.\\d+)*)?|node|perl|ruby)(?:\\s+-[a-zA-Z0-9]+)*\\s*<\\s*<?\\s*\\(\\s*(?:curl|wget)\\b|(?<![\\w/.-])\\.\\s+<\\s*<?\\s*\\(\\s*(?:curl|wget)\\b)",
+        "blocks": "piping or feeding a downloaded script straight into a shell or interpreter, which executes code nobody read",
         "instead": "download to a file, read it, then run it: curl -fsSL URL -o install.sh && less install.sh && bash install.sh"
       }
     ],
