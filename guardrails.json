@@ -16,7 +16,7 @@
       },
       {
         "id": "wide-chmod",
-        "pattern": "\\bchmod\\s+(?:(?:-[a-zA-QS-Z]+\\s+|--(?!reference=|recursive\\b)[a-z-]+\\s+)*(?:(?:-[a-zA-Z]*R[a-zA-Z]*|--recursive)(?=\\s|$)|(?:--\\s+)?(?:0*[0-7]{0,3}[2367]|(?:[^\\s,]+,)*[ugoa]*[ao][ugoa]*(?:[+-=][rwxXstugo]*)*[+=][rwxXstugo]*w[^\\s]*)(?=\\s|$))|[^|;&]*\\s(?:-[a-zA-Z]*R[a-zA-Z]*|--recursive)(?=\\s|$))",
+        "pattern": "\\bchmod\\s+(?:(?:-[a-zA-QS-Z]+\\s+|--(?!reference=|recursive\\b)[a-z-]+\\s+)*(?:(?:-[a-zA-Z]*R[a-zA-Z]*|--recursive)(?=\\s|$)|(?:--\\s+)?(?:0*[0-7]{0,3}[2367]|(?:[^\\s,]+,)*[ugoa]*[ao][ugoa]*(?:[-+=][rwxXstugo]*)*[+=][rwxXstugo]*w[^\\s]*)(?=\\s|$))|[^|;&]*\\s(?:-[a-zA-Z]*R[a-zA-Z]*|--recursive)(?=\\s|$))",
         "blocks": "a recursive or world-writable chmod, which quietly opens up every file under a tree",
         "instead": "set the one mode you need on the one file: chmod 755 tools/script.sh"
       },
@@ -29,7 +29,7 @@
       {
         "id": "curl-pipe-to-shell",
         "commands": ["curl", "wget"],
-        "pattern": "(?:\\b(?:curl|wget)\\b[^;&]*\\|\\s*(?:(?:sudo|env)\\s+)*(?:(?:ba|z|k|da)?sh\\b|(?:python(?:\\d+(?:\\.\\d+)*)?|node|perl|ruby)\\b(?!\\s+(?:-[Vh]\\b|--version\\b|--help\\b))(?:\\s+-[a-zA-Z0-9]+)*\\s*(?:-(?:\\s|$|[|;&)])|$|[|;&)]))|\\b(?:(?:ba|z|k|da)?sh|source|python(?:\\d+(?:\\.\\d+)*)?|node|perl|ruby)(?:\\s+-[a-zA-Z0-9]+)*\\s*<\\s*<?\\s*\\(\\s*(?:curl|wget)\\b|(?<![\\w/.-])\\.\\s+<\\s*<?\\s*\\(\\s*(?:curl|wget)\\b)",
+        "pattern": "(?:\\b(?:curl|wget)\\b(?:[^;&'\"]|'[^']*'|\"[^\"]*\")*\\|&?\\s*(?:(?:sudo|env)\\s+)*(?:(?:ba|z|k|da)?sh\\b|(?:python(?:\\d+(?:\\.\\d+)*)?|node|perl|ruby)\\b(?!\\s+(?:-[Vh]\\b|--version\\b|--help\\b))(?:\\s+-[a-zA-Z0-9]+)*\\s*(?:-(?:\\s|$|[|;&)])|$|[|;&)]))|\\b(?:(?:ba|z|k|da)?sh|source|python(?:\\d+(?:\\.\\d+)*)?|node|perl|ruby)(?:\\s+-[a-zA-Z0-9]+)*\\s*<\\s*<?\\s*\\(\\s*(?:curl|wget)\\b|(?<![\\w/.-])\\.\\s+<\\s*<?\\s*\\(\\s*(?:curl|wget)\\b)",
         "blocks": "piping or feeding a downloaded script straight into a shell or interpreter, which executes code nobody read",
         "instead": "download to a file, read it, then run it: curl -fsSL URL -o install.sh && less install.sh && bash install.sh"
       },

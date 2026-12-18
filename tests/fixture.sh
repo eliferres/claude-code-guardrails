@@ -37,7 +37,7 @@ make_project() {
       {
         "id": "curl-pipe-to-shell",
         "commands": ["curl", "wget"],
-        "pattern": "(?:\\b(?:curl|wget)\\b[^;&]*\\|\\s*(?:(?:sudo|env)\\s+)*(?:(?:ba|z|k|da)?sh\\b|(?:python(?:\\d+(?:\\.\\d+)*)?|node|perl|ruby)\\b(?!\\s+(?:-[Vh]\\b|--version\\b|--help\\b))(?:\\s+-[a-zA-Z0-9]+)*\\s*(?:-(?:\\s|$|[|;&)])|$|[|;&)]))|\\b(?:(?:ba|z|k|da)?sh|source|python(?:\\d+(?:\\.\\d+)*)?|node|perl|ruby)(?:\\s+-[a-zA-Z0-9]+)*\\s*<\\s*<?\\s*\\(\\s*(?:curl|wget)\\b|(?<![\\w/.-])\\.\\s+<\\s*<?\\s*\\(\\s*(?:curl|wget)\\b)",
+        "pattern": "(?:\\b(?:curl|wget)\\b(?:[^;&'\"]|'[^']*'|\"[^\"]*\")*\\|&?\\s*(?:(?:sudo|env)\\s+)*(?:(?:ba|z|k|da)?sh\\b|(?:python(?:\\d+(?:\\.\\d+)*)?|node|perl|ruby)\\b(?!\\s+(?:-[Vh]\\b|--version\\b|--help\\b))(?:\\s+-[a-zA-Z0-9]+)*\\s*(?:-(?:\\s|$|[|;&)])|$|[|;&)]))|\\b(?:(?:ba|z|k|da)?sh|source|python(?:\\d+(?:\\.\\d+)*)?|node|perl|ruby)(?:\\s+-[a-zA-Z0-9]+)*\\s*<\\s*<?\\s*\\(\\s*(?:curl|wget)\\b|(?<![\\w/.-])\\.\\s+<\\s*<?\\s*\\(\\s*(?:curl|wget)\\b)",
         "blocks": "piping or feeding a downloaded script straight into a shell or interpreter, which executes code nobody read",
         "instead": "download to a file, read it, then run it: curl -fsSL URL -o install.sh && less install.sh && bash install.sh"
       }

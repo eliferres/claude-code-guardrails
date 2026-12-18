@@ -395,7 +395,12 @@ def render_command(words: List[str], depth: int, *, keep_args_for: Optional[Set[
         or name in EXEC_LAUNCHERS
         or is_interpreter(name)
     )
-    strip_prose = keep_args_for is not None and not pipes_to_exec
+    strip_prose = (
+        keep_args_for is not None
+        and not pipes_to_exec
+        and name not in EXEC_LAUNCHERS
+        and not (is_interpreter(name) and script is None)
+    )
     rendered_args = [
         _quote_arg(word, strip_prose=strip_prose, strip_plain=not keep_plain)
         for word in args
