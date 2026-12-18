@@ -5,6 +5,7 @@ Versions match the git tags.
 ## Unreleased
 
 ### Fixed
+- Closed three shipped rule gaps: `wide-chmod` now checks the mode position for leading-zero/special-bit octal modes (`0777`, `4777`, `2777`, `1777`, any ending in `2`/`3`/`6`/`7`), combined symbolic modes (`a+rwx`, `ugo+w`, `go+w`, `o+r-x+w`), and `-Rf` (while fixing false refusals on filenames like `chmod 644 777` and `chmod 644 a+w.txt`); `blanket-git-stage` now refuses `:/`, `:/*`/`*`, `./*`, `**`, `**/*`, and quoted `'*'`/`"*"`; `curl-pipe-to-shell` now refuses multi-stage pipes (`| tee x | sh`), stdin interpreters (`python`, `python3`, `node`, `perl`, `ruby`), and process substitution (`bash <(curl ...)`, `source <(curl ...)`, `. <(wget ...)`), with an optional `commands` key in `guardrails.json` keeping unparseable-command matching scoped to `curl`/`wget`.
 - Fixed the shipped write matcher, which left out MultiEdit: if you copied the 1.2.0 wiring, add MultiEdit to its write matcher, or a MultiEdit walks past the file lock, the claims guard and the syntax guard.
 
 ## [1.2.0](https://github.com/eliferres/claude-code-guardrails/releases/tag/v1.2.0) - 2026-10-04

@@ -3,7 +3,7 @@
 import os
 import re
 import sys
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from .config import config_path, guard_config
 from .decisions import deny, hook_input
@@ -26,16 +26,23 @@ QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 BRACE_EXPRESSION = re.compile(r"(?<![\\$])\{[^{}\s]*(,|\.\.)[^{}\s]*\}")
 
 
-def names_ruled_command(rule: Dict[str, str], command: str) -> bool:
+def names_ruled_command(rule: Dict[str, Any], command: str) -> bool:
     """For a command the careful reading could not parse: does its raw text, with
-    quotes and backslashes dropped, name a command the rule covers? A rule whose
-    pattern does not open with command names counts as named, and so does a
-    brace expression the shell would expand, which can hide a name ({r,}m is
-    rm), so an unreadable command is refused rather than passed."""
-    match = RULE_COMMANDS.match(rule["pattern"])
-    if not match or BRACE_EXPRESSION.search(QUOTED.sub("", command)):
+    quotes and backslashes dropped, name a command the rule covers? A rule with
+    an explicit `commands` list checks those names; otherwise the names are read
+    from the start of its pattern. A rule with neither, or a brace expression the
+    shell would expand ({r,}m is rm), counts as named, so an unreadable command
+    is refused rather than passed."""
+    if BRACE_EXPRESSION.search(QUOTED.sub("", command)):
         return True
-    names = "|".join(re.escape(name) for name in match.group(1).split("|"))
+    if rule.get("commands"):
+        raw_names = rule["commands"]
+    else:
+        match = RULE_COMMANDS.match(rule["pattern"])
+        if not match:
+            return True
+        raw_names = match.group(1).split("|")
+    names = "|".join(re.escape(name) for name in raw_names)
     return bool(re.search(r"(?i)\b(%s)\b" % names, re.sub(r"[\\'\"]", "", command)))
 
 

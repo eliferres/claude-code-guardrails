@@ -89,10 +89,10 @@ track of after a brace group, branch, `eval` or `source`.
 | Rule | Refuses | Why |
 | --- | --- | --- |
 | `recursive-force-delete` | `rm -rf` and its flag spellings, outside the temp folders | removes a tree with no confirmation and no undo |
-| `blanket-git-stage` | `git add -A`, `git add .` | sweeps up secrets, local state files and unrelated edits |
-| `wide-chmod` | `chmod -R`, `777`, `666`, `a+w`, `o+w` | quietly opens up every file under a tree |
+| `blanket-git-stage` | `git add -A`, `--all`, `.`, `./`, `:/`, `'*'`, `*`, `**`, `**/*`, `./*`, `:/*` | sweeps up secrets, local state files and unrelated edits |
+| `wide-chmod` | `chmod -R` / `--recursive`, octal modes ending in `2`, `3`, `6`, `7` (`0777`, `4777`, `2777`, `1777`, `666`), symbolic `a` or `o` granting `w` (`a+rwx`, `ugo+w`, `o+w`) | quietly opens up files to everyone or a whole tree |
 | `force-push-protected` | `git push --force` naming `main` or `master` | rewrites history other people have already pulled |
-| `curl-pipe-to-shell` | `curl` or `wget` piped into a shell | executes code nobody read |
+| `curl-pipe-to-shell` | `curl` or `wget` piped (even via `tee` or `cat`) or process-substituted (`<(...)`) into a shell, `source`/`.`, or stdin `python`/`node`/`perl`/`ruby` | executes code nobody read |
 | `git-reset-hard` | `git reset --hard` | throws away uncommitted work with no recovery path |
 | `git-clean-force` | `git clean -f` | deletes untracked files git never had a copy of |
 | `shell-write-protected` | a redirect, `tee`, `sed -i`, `cp` or `mv` into a file the lock protects | the lock sees the Write, Edit and MultiEdit tools; a shell write would go around it |
