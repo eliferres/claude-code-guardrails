@@ -10,7 +10,7 @@
       },
       {
         "id": "blanket-git-stage",
-        "pattern": "\\bgit\\s+(?:-C\\s+\\S+\\s+)*add\\s+(?:[^|;&]*\\s)?(?:-A|--all|(['\"]?)(?:\\.(?:/\\*?)?|:/\\*?|\\*(?:\\*(?:/\\*)?)?)\\1)(?=\\s|$)",
+        "pattern": "\\bgit\\s+(?:-C\\s+\\S+\\s+)*add(?=\\s)(?!(?:(?!\\s--(?:\\s|$))[^|;&])*\\s(?:-[a-zA-Z]*n[a-zA-Z]*|--dry-run)(?=\\s|$))\\s+(?:[^|;&]*\\s)?(?:-A|--all|(['\"]?)(?:\\.(?:/\\*?)?|:/\\*?|\\*(?:\\*(?:/\\*)?)?)\\1)(?=\\s|$)",
         "blocks": "blanket staging (git add -A / . / :/ / '*'), which sweeps up secrets, local state files and unrelated edits",
         "instead": "stage the files you changed by name: git add src/thing.py tests/test_thing.py"
       },

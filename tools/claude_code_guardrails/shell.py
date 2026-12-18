@@ -364,8 +364,12 @@ def render_command(words: List[str], depth: int) -> str:
         args = canonical_git_args(args)
     text = " ".join(shlex.quote(word) for word in [name] + args)
     script = nested_script(name, args)
-    if script and depth < 3:
+    if script:
+        if depth >= 3:
+            raise ValueError("nested script exceeds depth limit")
         inner = normalized_command(script, depth + 1)
+        if inner is None:
+            raise ValueError("unreadable nested script")
         if inner:
             text += " ; " + inner
     return text
@@ -378,26 +382,26 @@ def normalized_command(command: str, depth: int = 0) -> Optional[str]:
     eval runs is appended, read the same way. None when the command does not parse."""
     try:
         tokens = command_tokens(command)
-    except ValueError:
-        return None
-    parts: List[str] = []
-    words: List[str] = []
-    target_next = False
-    for kind, text in tokens:
-        if kind == "word" and not target_next:
-            words.append(text)
-            continue
+        parts: List[str] = []
+        words: List[str] = []
+        target_next = False
+        for kind, text in tokens:
+            if kind == "word" and not target_next:
+                words.append(text)
+                continue
+            if words:
+                parts.append(render_command(words, depth))
+                words = []
+            if kind == "word":
+                parts.append(shlex.quote(text))  # a redirect's target
+            else:
+                parts.append(";" if text == "\n" else text)
+            target_next = kind == "redirect"
         if words:
             parts.append(render_command(words, depth))
-            words = []
-        if kind == "word":
-            parts.append(shlex.quote(text))  # a redirect's target
-        else:
-            parts.append(";" if text == "\n" else text)
-        target_next = kind == "redirect"
-    if words:
-        parts.append(render_command(words, depth))
-    return " ".join(parts)
+        return " ".join(parts)
+    except ValueError:
+        return None
 
 
 def reassigned_names(command: str) -> FrozenSet[str]:

@@ -3,7 +3,7 @@
 import os
 import re
 import sys
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from .config import config_path, guard_config
 from .decisions import deny, hook_input
@@ -46,6 +46,45 @@ def names_ruled_command(rule: Dict[str, Any], command: str) -> bool:
     return bool(re.search(r"(?i)\b(%s)\b" % names, re.sub(r"[\\'\"]", "", command)))
 
 
+PROSE_CHARS = set(" \t\n|;&<>()")
+
+
+def strip_quoted_prose(normalized: str) -> str:
+    """Replace multi-word or operator-bearing single-quoted shlex arguments with ''
+    so explanatory text like `echo "chmod 0777 file"` does not trip command rules,
+    while single-token quoted arguments like `git add '*'` and `git add ':/'` stay
+    visible. Nested scripts (`sh -c`, `eval`) are already expanded unquoted after `;`."""
+    out: List[str] = []
+    i, n = 0, len(normalized)
+    while i < n:
+        if normalized[i] != "'":
+            out.append(normalized[i])
+            i += 1
+            continue
+        start = i
+        body: List[str] = []
+        while i < n:
+            if normalized[i] == "'":
+                end = normalized.find("'", i + 1)
+                if end < 0:
+                    out.append(normalized[start:])
+                    return "".join(out)
+                body.append(normalized[i + 1:end])
+                i = end + 1
+                if normalized.startswith('"\'"', i):
+                    body.append("'")
+                    i += 3
+                    continue
+                break
+            break
+        joined = "".join(body)
+        if "$(" in joined or "`" in joined:
+            out.append(normalized[start:i])
+        else:
+            out.append("''" if any(ch in PROSE_CHARS for ch in joined) else normalized[start:i])
+    return "".join(out)
+
+
 def command_guard() -> None:
     payload = hook_input()
     command = (payload.get("tool_input") or {}).get("command") or ""
@@ -56,12 +95,12 @@ def command_guard() -> None:
     cwd = os.path.realpath(cwd) if isinstance(cwd, str) and os.path.isabs(cwd) else None
     config = guard_config("command_guard")
     allowlist = config.get("allowlist") or []
-    # Each rule is matched against the command as written and in its normalized
-    # spelling; the allowlist reads only the command as written. With no normalized
-    # spelling the command could not be read, and the raw text alone would pass
-    # `rm -r x -f` behind anything that breaks the reading.
+    # When normalized_command() parses the shell line, match rules only against its
+    # executable commands (with quoted multi-word prose stripped); nested scripts
+    # (`sh -c`, `eval`) are already expanded unquoted after `;`. Fall back to raw text
+    # only when the command did not parse, so unparseable text still fails closed.
     normalized = normalized_command(command)
-    spellings = [flat] + ([normalized] if normalized else [])
+    spellings = [strip_quoted_prose(normalized)] if normalized is not None else [flat]
 
     for rule in config.get("rules") or []:
         blocks = rule["blocks"]
