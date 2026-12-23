@@ -111,6 +111,11 @@ class PushTest(ScanCase):
                 self.git("commit", "-q", "-m", "x")
                 self.assertIn(f"  {name}  (aws-access-key, ", self.push(self.start).err)
 
+    def test_a_replaced_commit_is_read_as_it_is_pushed(self) -> None:
+        pushed = self.commit("b", KEY)
+        self.git("replace", pushed, self.start)
+        self.assertEqual(self.push().code, 1)
+
     def test_only_what_the_remote_does_not_have_is_read(self) -> None:
         tip = self.commit("b", KEY)
         self.commit("c", "clean\n")

@@ -56,6 +56,8 @@ _GENERIC_SECRET = re.compile(
 )
 _DOTTED_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
 
+# A push sends the commits themselves, not those a `git replace` shows in their place.
+_GIT = ("git", "--no-replace-objects")
 _LOG = (
     "log", "-p", "-U0", "--cc", "--text", "--no-renames", "--no-color", "--no-ext-diff",
     "--no-textconv",
@@ -106,7 +108,7 @@ def secret_shape(line: str) -> str | None:
 
 def _git(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["git", *args], capture_output=True, text=True, errors="replace", check=False
+        [*_GIT, *args], capture_output=True, text=True, errors="replace", check=False
     )
 
 
@@ -117,7 +119,7 @@ def added_lines(revisions: list[str]) -> Iterator[Added]:
     is still found: it is in the history the push publishes. Raises RuntimeError
     when git cannot read the range.
     """
-    command = ["git", *_LOG, *revisions, "--"]
+    command = [*_GIT, *_LOG, *revisions, "--"]
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as log:
         assert log.stdout is not None and log.stderr is not None
         yield from _added_in(log.stdout)
