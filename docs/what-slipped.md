@@ -112,3 +112,15 @@ let about 3,360 of those through, this one none.
 | `cd "$(mktemp -d /tmp/x.XXXX)" && echo x > a.sh` | Refused: it knew `mktemp -d` with nothing after it | [e2d7257](https://github.com/eliferres/claude-code-guardrails/commit/e2d7257c6717aba25a479a64bd337a753920d5ac) | 147 | A template in the current folder (`mktemp -d x.XXXX`) |
 | `python3 -c 'print(1)  # args' a 'b c'` in a script | Refused it, and blamed an apostrophe | [0520606](https://github.com/eliferres/claude-code-guardrails/commit/0520606842f88a383ddc42726b07f13f1290d67b) | 148 | No |
 | A GitHub app token of the kind handed out since October 2026 | Looked for letters and digits only, and these hold dots and dashes | [1a8880f](https://github.com/eliferres/claude-code-guardrails/commit/1a8880f0c0cb289a8741805501d7a2fcabb1fdcc) | 149 | No |
+
+## Found by the review before the merge
+
+| Command shape that slipped | What the guard did | Fix | Test that pins it | Still a limit? |
+|---|---|---|---|---|
+| `rsync -rt notes/x.md rules/`, `rsync -avt x guardrails.json` | Took the `-t`, which tells rsync to keep the times, for the folder to copy into. It also refused a copy out of a protected folder | [08666ba](https://github.com/eliferres/claude-code-guardrails/commit/08666bad9f98e9973fbb56d4ef9a83c3c38ccf26) | 150, 151 | No |
+| `cp -S x guardrails.json`, `install -S x guardrails.json` on macOS | Took `x` for the backup suffix that follows the `-S` of GNU's programs | [288a93e](https://github.com/eliferres/claude-code-guardrails/commit/288a93e54db5472637ccb515e24fb188eb1bde6d) | 152 | No |
+| `cp -R notes/. rules` | Took the dot for a file's name | [cdb2a84](https://github.com/eliferres/claude-code-guardrails/commit/cdb2a84041c6876e88b1e92ffa89c3a429060bd3) | 153 | A folder copied over one where only some names are protected |
+| `curl -#Lo guardrails.json ...`, `wget -4O guardrails.json ...` | Stopped reading at the first character that is no letter | [79a7de7](https://github.com/eliferres/claude-code-guardrails/commit/79a7de757b5fd91c24f9afbd894f4a94820ecfb9) | 154 | `curl -O`, `wget` without `-O`, `curl --output-dir` |
+| `F=guardrails.json eval 'echo x > $F'` | Read the script with the values from before the line | [1f3e7d1](https://github.com/eliferres/claude-code-guardrails/commit/1f3e7d11e168e3326370c0ec0f91e5036c692194) | 155 | No |
+| `git commit -m 'about rm -rf'`, with a rule in the config that names no command | Refused it: that one rule made all the others read what a command only records | [cc9a478](https://github.com/eliferres/claude-code-guardrails/commit/cc9a47852e9bb2944d00cb0562beb931f58c9df7) | 156, 157 | No |
+| `"protected": ["tools"]`, `tools/` or `./tools/*` | Found no file that matched, and said nothing | [9facb02](https://github.com/eliferres/claude-code-guardrails/commit/9facb02f62f450b53b5f5136e239d941f7bda700) | 158 | No |

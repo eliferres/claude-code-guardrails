@@ -76,6 +76,10 @@ out, and an option counts in every spelling git takes. A push that forces (`-fu`
 `--delete`. The arguments of commands no rule covers are left out too, so
 `echo rm -rf x` and a commit message about `rm -rf` are not taken for the real thing.
 
+A rule covers the commands that its pattern opens with (`\brm\s+`), or those its
+`commands` list names. One with neither covers every command, and reads what they
+print or record as well.
+
 A command the guard cannot read (an unclosed quote, a brace list of more than 1024
 words) is refused when its text names a command some rule covers, or holds a brace
 list that could spell one (`{r,}m`).
@@ -102,7 +106,9 @@ the guard cannot work out.
 
 **Protected-file lock.** A PreToolUse hook on writes. Files you list as
 high-stakes (settings, hook scripts, the rules the agent reads every session)
-are refused unless an approval token names them. The token covers one batch and
+are refused unless an approval token names them. An entry of `file_lock.protected`
+is a path from the project's root, in which `*` stands for any text, slashes
+included; a folder stands for everything in it. The token covers one batch and
 expires, and `lock-approve` mints it, for a person to run after seeing the change.
 A live token from other work is not a yes for this one. On macOS, whose disks
 ignore case by default, protected names match without case, so `GUARDRAILS.JSON` is
@@ -132,7 +138,7 @@ file tools:
 
 - **What writes.** Redirects, `tee`, `cp`, `mv`, `ln`, `install`, `rsync`, `rm`,
   `unlink`, `truncate`, `shred`, `patch`, `sponge`, `dd of=`, `sed -i`, `perl -i`,
-  `ruby -i`, and the output option of `curl`, `wget` and `sort`.
+  `ruby -i`, `curl -o`, `wget -O` and `sort -o`.
 - **In which folder.** `cd`, `pushd` and `popd` are followed through groups,
   branches, loops, functions, traps and subshells, and a relative write is checked in
   every folder the command may be in. A `cd` that may not have run (`make && cd tools`),
@@ -435,13 +441,16 @@ are blocked, it is that you can still prove, months later, that they are.
   passes with a path that turns out to be the whole tree: `"$PWD"`, `sub/..`, `':!x'`.
 - A protected file can still be changed by a program or an option that is not on the list
   above (a script, `touch`, `tar`, `git checkout`, `curl -D`, `rsync --log-file` or
-  `--remove-source-files`), by copying a folder over the one that holds it, through a link
-  made earlier in the same command, and under a name the guard cannot see:
+  `--remove-source-files`), by a download that keeps its own name (`curl -O`, `wget URL`)
+  or is sent to a folder by an option (`curl --output-dir`, `wget -P`), by copying a folder
+  over the one that holds it, through a link made earlier in the same command, and under a
+  name the guard cannot see:
   - one another program supplies: `find -exec`, `xargs`, a `$(...)` that is not named
     above, the paths inside a diff given to `patch`;
   - an argument (`$1`), an array, a `${...}` other than `${F}` and one with a default
     (`${F:-name}`), a value that a changed `IFS` splits, a `~user` path, and a variable
-    set outside the command, by `read`, by `printf -v` or by `${F:=name}`;
+    set outside the command, by arithmetic (`for ((i=0; ...))`), by `read`, by
+    `printf -v` or by `${F:=name}`;
   - one that branches choose, once they allow more than 32 combinations.
 - Claims cover the file tools. A shell command neither claims a file nor is stopped by
   a claim.

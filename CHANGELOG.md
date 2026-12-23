@@ -24,6 +24,8 @@ Versions match the git tags.
 - Fixed writes passing unread under a name that holds a variable the command sets, `$PWD`, `$(pwd)` or `$(echo ...)`, copies into a folder that a wildcard names (`cp x rul*`), and copies with an option after the files (`rsync x guardrails.json --exclude b`).
 - Fixed git's own shorthands hiding an option or a branch from the rules: `--del`, `-4f`, `reset --har`, `heads/main`, `refs/heads/*`.
 - Fixed refusals of harmless commands: a force-push to a branch that only has `main` in its name (`fix/main-nav`), a write in a folder the line has just made (`mkdir -p out && cd out && ...`), a delete of a temp path that the line puts in a variable (`D=/tmp/x; rm -rf "$D"`), and text about a delete on the input of a program that is no shell (`cat <<< 'rm -rf x'`). A loop that reads such text and runs it now passes as well (`while read -r l; do eval "$l"; done`).
+- Fixed a folder in the config covering no file: `tools`, `tools/` and `./tools/*` now all stand for everything in `tools`.
+- Fixed one rule that names no command making the other rules read what a command only prints or records, so that a commit message about `rm -rf` was refused.
 - Fixed a batch label with line breaks adding files, or a later expiry, to its own approval token.
 - Fixed two sessions that claim one file at the same moment both getting it, a bad row in the claims file dropping the claims after it, a takeover made twice letting the displaced session back in, and a fresh claim shown as `-1 minutes` old.
 - Fixed the syntax guard refusing a Python file that opens with a byte order mark, a heredoc that a Python script reads as its data, and a `python3 -c` body that ends in a comment.
