@@ -12,7 +12,7 @@ from tests.support import ProjectCase
 
 
 class WriteCase(ProjectCase):
-    protected = ("guardrails.json", "tools/*", "rules/*.md")
+    protected: tuple[str, ...] = ("guardrails.json", "tools/*", "rules/*.md")
 
     def hit(self, text: str) -> Hit | None:
         placed = placed_commands(parse(text), str(self.project))
@@ -177,6 +177,12 @@ class NameTest(WriteCase):
         os.symlink("../notes/n.txt", self.project / "rules/shared.md")
         self.assert_hits("a > linked/a.sh", "a > notes/config", "a > rules/shared.md")
         self.assert_passes("a > notes/n.txt")
+
+    def test_a_protected_folder_that_is_a_link_may_not_be_taken_away(self) -> None:
+        os.symlink("sub/deep", self.project / "pinned")
+        self.protected = ("pinned/*",)
+        self.assert_hits("rm pinned", "unlink pinned", "mv pinned notes/", "a > pinned/new")
+        self.assert_passes("rm notes/n.txt", "rm -r notes")
 
     def test_a_pattern_may_be_a_link_or_lie_outside_the_project(self) -> None:
         os.symlink("sub/deep/n.txt", self.project / "pinned")

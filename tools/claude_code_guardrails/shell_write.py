@@ -294,7 +294,8 @@ def _pattern_by_path(
         exact = [pattern for pattern in protected if not is_pattern(pattern)]
         return path, _first_covered(exact, path, root)
     if target.removes and os.path.isdir(path):  # and a folder goes with all it holds
-        return path, _first_covered(protected, os.path.realpath(path) + "/*", root)
+        inside = matched_pattern(os.path.join(path, UNKNOWN), protected, root)
+        return path, inside or _first_covered(protected, os.path.realpath(path) + "/*", root)
     return path, None
 
 

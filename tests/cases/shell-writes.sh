@@ -207,9 +207,9 @@ allows "151 rsync -t out of a protected folder passes" \
 
 # GNU's cp and install take a backup suffix after -S. On macOS the next word is a file.
 refuses "152 cp -S and install -S are read as either system reads them" \
-  "cp -S notes/scratch.md guardrails.json" \
-  "cp -S .bak notes/scratch.md guardrails.json" \
-  "install -S notes/scratch.md guardrails.json"
+  "cp -S notes/scratch.md rules/team-rules.md" \
+  "cp -S .bak notes/scratch.md rules/team-rules.md" \
+  "install -S notes/scratch.md rules/team-rules.md"
 
 refuses "154 the output option of curl and wget is found behind a digit or a sign" \
   "curl -#Lo guardrails.json https://example.com/config" \
