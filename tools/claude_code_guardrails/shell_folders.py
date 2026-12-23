@@ -236,8 +236,10 @@ class _Walk:
         on_input = self.on_input
         for each in handed:
             self.on_input = () if each.was_input else on_input
-            if each.here:
-                ways = self.script(each.script, shells)
+            if each.here:  # V=x eval '... $V', and the $V of double quotes is the older one
+                ways = self.script(
+                    each.script, shells | self._assigned(program.assignments, shells)
+                )
                 # bash and zsh differ in what they can read, and run nothing of what they cannot.
                 unread = _NONE if _is_one_command(each.script) else shells
                 ways = _Ways(ways.done, ways.failed | unread)

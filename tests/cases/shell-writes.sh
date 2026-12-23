@@ -216,6 +216,10 @@ refuses "154 the output option of curl and wget is found behind a digit or a sig
   "curl -4sLo guardrails.json https://example.com/config" \
   "wget -4O guardrails.json https://example.com/config"
 
+refuses "155 eval sees the variables set in front of it" \
+  "F=guardrails.json eval 'echo x > \$F'" \
+  "HOME=\$PWD/rules eval cd; echo x > team-rules.md"
+
 # `cp -R folder/. rules` copies what the folder holds, under names the guard cannot see.
 # The config protects rules/*.md only, so this case protects the whole folder.
 python3 - "$P/guardrails.json" <<'PY'

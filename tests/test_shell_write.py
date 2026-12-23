@@ -199,6 +199,13 @@ class NameTest(WriteCase):
         )
         self.assert_passes("cd notes && a > c.sh", "for x in b c; do a > $x; done")
 
+    def test_eval_runs_with_the_variables_set_in_front_of_it(self) -> None:
+        self.assert_hits(
+            "V=tools/a.sh eval 'a > $V'", "V=x eval 'V=tools/a.sh; a > $V'",
+            "HOME=$PWD/tools eval cd; a > b.sh", "V=notes/x; V=tools/a.sh eval 'cp x $V'",
+        )  # fmt: skip
+        self.assert_passes("V=notes/x eval 'a > $V'", "V=tools/a.sh eval 'a < $V'")
+
 
 class TempTest(WriteCase):
     def only_temp(self, text: str) -> bool:
