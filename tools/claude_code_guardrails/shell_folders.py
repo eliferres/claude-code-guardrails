@@ -610,7 +610,7 @@ def _cd_arguments(program: Program) -> tuple[list[Word], bool]:
 
 def _one_folder(text: str | None, shell: Shell) -> str | None:
     """The folder a cd's argument stands for, its wildcards read, or None when it is not one."""
-    if text is None or re.match(r"[-+]", text):
+    if not text or re.match(r"[-+]", text):  # an empty $X may be no argument at all: cd goes home
         return None
     if not is_glob(text):
         return text

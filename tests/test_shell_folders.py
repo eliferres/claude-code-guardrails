@@ -74,7 +74,7 @@ class MoveTest(FolderCase):
         for text in (
             "cd $X; here", "cd $(a); here", "cd *; here", "cd sub tools; here", "cd -; here",
             "cd ~nobody; here", "cd +1; here", "pushd +1; here", "popd +1; here", ". a; here",
-            "CDPATH=x cd sub; here", "eval a $b; here",
+            "CDPATH=x cd sub; here", "eval a $b; here", "X=; cd $X; here", "X=; pushd $X; here",
         ):  # fmt: skip
             with self.subTest(text):
                 self.assertIn(LOST, self.folders(text).split())
