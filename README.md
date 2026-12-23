@@ -57,47 +57,48 @@ curl-piped-into-a-shell, `git reset --hard`, `git clean -f`) and refuses with
 the shape it caught and the safe way to do the same job. One exact command can
 be allowlisted; a shape cannot.
 
-Each rule is matched against the command parsed the way the shell would and
-written back in one spelling, scrubbing explanatory arguments to non-executing
-commands (such as `echo chmod 0777 file`) and quoted multi-word prose while
-keeping executable commands and substitutions intact. When a command cannot be
-parsed, rules fall back to the raw text. That reading removes quotes and backslashes (`'rm'`, `r\m`, `$'-rf'`), splits
-on an unquoted `$IFS`, expands a glob (`/bin/r[m]`) or a brace list or range
-(`{rm,-rf,x}`, `{r..r}m`) in the command word, drops the directory (`/bin/rm`),
-wrappers (`env`, `command`, `sudo`, `nohup`) and leading `VAR=value` words,
-reads past a reserved word (`{`, `if`, `do`, `!`) to the command after it,
-lowercases the name (macOS finds `RM` as `rm` on its default case-insensitive
-disk), and expands an alias defined earlier in the same command. Two commands
-also get their arguments rewritten, after brace expansion (`-{r,f}` is `-r -f`):
-`rm` has its flags gathered into one cluster (`-r --force`, `-rv -f`,
-`--recursive -f` and the shortened `--rec -f` all read as `-fr`), and `git`
-loses its global options (`-c k=v`, `-C dir`), with every way of forcing a push
-(`-f`, `-fu`, a `+main` refspec) read as `--force`. The text handed to `sh -c`,
-`bash -lc` or `eval` is read the same way, three levels deep. A command that
-reading cannot parse (an unclosed quote, a brace list of more than 1024 words)
-is refused when its raw text names a command any rule covers, or holds an
-unquoted brace expression that could hide one (`{r,}m`).
+The guard reads the command the way the shell would, as a tree of pipelines,
+groups, branches, loops and functions, and writes it back in one plain spelling
+for the rules to match. All of these read as `rm -fr x`:
+
+| Hidden by | For example |
+| --- | --- |
+| quotes, escapes, `$IFS`, braces or a glob | `'rm' -rf x`, `$'\162m' -rf x`, `rm$IFS-rf${IFS}x`, `{rm,-rf,x}`, `/bin/r[m] -rf x` |
+| the order or spelling of its options | `rm x -r --force`, `rm --rec -f x` |
+| a path, another letter case, an alias, a variable set in front | `/bin/RM -rf x`, `alias d='rm -rf'` on the line before `d x`, `A=1 rm -rf x` |
+| a wrapper and its own options | `sudo -u bob`, `env -i A=1`, `env -S '...'`, `timeout 5`, `nice -n 5`, `xargs`, `nohup`, `exec`, `time` |
+| where it stands | `{ ...; }`, `if`, `while`, `for`, `case`, a function, `coproc`, `$(...)`, backticks, `<(...)`, a heredoc body |
+| being handed to a shell, up to three deep | `sh -c`, `eval`, `trap`, `bash <<< '...'`, `bash <<EOF`, `echo '...' \| sh`, `ssh host '...'`, `find -exec` |
+
+`git` gets the same treatment: its global options (`-c k=v`, `-C dir`) are left
+out, and every way to force a push (`-f`, `-fu`, a `+main` refspec) or to delete a
+branch (`-d`, `:main`) reads as `--force` or `--delete`. The arguments of commands
+no rule covers are left out too, so `echo rm -rf x` and a commit message about
+`rm -rf` are not taken for the real thing.
+
+A command the guard cannot read (an unclosed quote, a brace list of more than 1024
+words) is refused when its text names a command some rule covers, or holds a brace
+list that could spell one (`{r,}m`).
 
 A rule with `"allow_in_temp": true` (the shipped recursive-delete rule has it)
-lets a recursive `rm` through when the command is nothing but `rm` and `cd`
-into temp, and every path resolves strictly inside the system temp folders
-(`$TMPDIR`, `/tmp`, `/var/tmp`). Scratch work there is routine and safe to lose.
-Paths are resolved before the command runs, so any other command in the line
-(an `ln -s` or `mv` could repoint a temp path first), a bracket, a backtick or a
-heredoc keeps the refusal, as do `/tmp` itself, a `..` that climbs out, a
-symlink that leads out, a variable the guard cannot read, or a folder it lost
-track of after a brace group, branch, `eval` or `source`.
+lets a delete through when the command does nothing but delete inside the system
+temp folders (`$TMPDIR`, `/tmp`, `/var/tmp`). Scratch work there is routine and
+safe to lose. Only `rm`, a `cd` into temp and plain assignments qualify, and every
+path must lie strictly inside once its links are followed. Any other command in the
+line keeps the refusal, since an `ln -s` or `mv` could repoint a temp path before
+`rm` gets to it. So do `/tmp` itself, a `..` or a link that leads out, and a path
+the guard cannot work out.
 
 | Rule | Refuses | Why |
 | --- | --- | --- |
 | `recursive-force-delete` | `rm -rf` and its flag spellings, outside the temp folders | removes a tree with no confirmation and no undo |
 | `blanket-git-stage` | `git add -A`, `--all`, `.`, `./`, `:/`, `'*'`, `*`, `**`, `**/*`, `./*`, `:/*` | sweeps up secrets, local state files and unrelated edits |
 | `wide-chmod` | `chmod -R` / `--recursive`, octal modes ending in `2`, `3`, `6`, `7` (`0777`, `4777`, `2777`, `1777`, `666`), symbolic `a` or `o` granting `w` (`a+rwx`, `ugo+w`, `o+w`) | quietly opens up files to everyone or a whole tree |
-| `force-push-protected` | `git push --force` naming `main` or `master` | rewrites history other people have already pulled |
+| `force-push-protected` | a `git push` that forces or deletes `main` or `master`, and `--mirror` | rewrites history other people have already pulled |
 | `curl-pipe-to-shell` | `curl` or `wget` piped (even via `tee` or `cat`) or process-substituted (`<(...)`) into a shell, `source`/`.`, or stdin `python`/`node`/`perl`/`ruby` | executes code nobody read |
 | `git-reset-hard` | `git reset --hard` | throws away uncommitted work with no recovery path |
 | `git-clean-force` | `git clean -f` | deletes untracked files git never had a copy of |
-| `shell-write-protected` | a redirect, `tee`, `sed -i`, `cp` or `mv` into a file the lock protects | the lock sees the Write, Edit and MultiEdit tools; a shell write would go around it |
+| `shell-write-protected` | a redirect, `cp`, `mv`, `rm`, `tee`, `sed -i` and [others](#what-the-shell-writes) on a file the lock protects | the lock sees the file tools only; a shell write would go around it |
 
 **Protected-file lock.** A PreToolUse hook on writes. Files you list as
 high-stakes (settings, hook scripts, the rules the agent reads every session)
@@ -107,44 +108,46 @@ change. A live token from other work is not a yes for this one. On macOS,
 whose disks ignore case by default, protected names match without case, so
 `GUARDRAILS.JSON` is still `guardrails.json`.
 
-The lock only sees the file tools, so the command guard narrows the shell
-route to the same paths; it does not close it. It reads the command the way the
-shell would (quotes, redirects without spaces, brace lists and ranges, heredocs,
-a `cd`, `pushd` or `popd` earlier in the line) and refuses a write into a
-protected file whatever token is open, pointing back to the file tools. In or
-after a branch, a loop, a brace group, or at a `cd` after `||` or at the end of
-a pipeline, where a `cd` may or may not have run or moved the shell, it checks a
-relative write in every folder the command may be in; a `cd` piped into another
-command runs in a subshell and moves nothing. After a move
-it cannot read (`cd -`, a `cd` into a variable, `CDPATH`, `pushd +N`, `eval`,
-`source`, a `cd`, `pushd` or `popd` anywhere in a loop, from its `for`, `while`,
-`until` or `select` to the end of its body, or one inside a function
-definition, which leaves the folder unknown for the rest of the command) it
-refuses a relative write whose file name matches the last part of a protected
-pattern, a bare `*` (`tools/*`) matching any name. It reads the writes
-a redirect, `tee`, `sed -i`, `cp` and `mv` make, and these pass: any other
-program that writes (`dd`, `install`, `rsync`, `perl -i`, a script), a path
-built from a command substitution or from a variable other than `$HOME` and
-`$TMPDIR` (or one of those the command sets itself), a `~user` path, and a
-write after a `cd` into an unquoted substitution (`cd $(git rev-parse
---show-toplevel)/tools`).
+<a id="what-the-shell-writes"></a>
+The lock only sees the file tools, so the command guard narrows the shell route to
+the same paths; it does not close it. It works out which files a command changes,
+and refuses when one is protected, whatever token is open, pointing back to the
+file tools:
 
-This refuses ordinary commands too: after
-`cd "$PROJECT_DIR" && npm run build > build.log` the guard cannot see the
-folder, and `tools/*` matches `build.log` by name.
+- **What writes.** Redirects, `tee`, `cp`, `mv`, `ln`, `install`, `rsync`, `rm`,
+  `unlink`, `truncate`, `shred`, `patch`, `sponge`, `dd of=`, `sed -i`, `perl -i`,
+  `ruby -i`, and the output option of `curl`, `wget` and `sort`.
+- **In which folder.** `cd`, `pushd` and `popd` are followed through groups,
+  branches, loops, functions and subshells, and a relative write is checked in every
+  folder the command may be in. A `cd` that may not have run (`make && cd tools`)
+  counts both ways.
+- **Under which name.** Quotes, braces and globs are expanded and links are followed.
+  `~`, `$HOME`, `$PWD`, `$OLDPWD`, `$(pwd)`, `$(mktemp)`,
+  `$(git rev-parse --show-toplevel)` and any variable the command itself sets are
+  filled in.
+
+After a move it cannot read (a `cd` into a variable set elsewhere, `CDPATH`,
+`pushd +N`, `source`) only the file's name is left to go by. A relative write is then
+refused when the name fits the last part of a protected pattern, and a bare `*`
+(`tools/*`) fits any name; a delete is let off that bare `*` unless it names the
+protected path in full (`rm -r tools`). This refuses ordinary commands too: after
+`cd "$PROJECT_DIR" && npm run build > build.log` the guard cannot see the folder, and
+`tools/*` matches `build.log` by name.
 
 **Cross-session write claims.** Two agent sessions on one file means the second
 write silently eats the first. The first writer claims the file; a second
 session is refused, told who holds it and for how long, and given two ways out:
 release the claim, or take it over. A takeover is logged, and what the displaced
-session was holding is written to a ledger so it gets picked up rather than lost.
+session was holding is written to a ledger so it gets picked up rather than lost. The
+displaced session is kept off that file for the next ten minutes, so the two do not
+take it back and forth.
 
 **Syntax guard.** A PreToolUse hook on writes. A shell or Python file under the
 paths in `syntax_check.paths` is rebuilt as the Write, Edit or MultiEdit would
 leave it and parsed before it lands: `bash -n` for shell (`zsh -n` for a zsh
-shebang, when zsh is installed), a compile for Python, and a compile of the
-Python a shell file embeds in a `python3 -c '...'` body (any `python3.X` name)
-or a quoted heredoc. That last check exists because of one shape: an apostrophe
+shebang, when zsh is installed), and Python's own parser for Python, also for the
+Python a shell file embeds in a `python3 -c '...'` body (any `python3.X` name) or a
+quoted heredoc. That last check exists because of one shape: an apostrophe
 in a comment inside a single-quoted `-c` body ends the shell string early. With
 an even quote count `bash -n` still passes and the Python runs cut off; it broke
 three hooks in one day. Checking before the write matters for hooks in
@@ -160,7 +163,8 @@ installed guard, every guard needs at least one red case proving it still
 blocks, and the harness fails if an entry has no red case, if a red case stops
 blocking, or if a red case still passes with the guard stubbed out. That last
 check is the point: a test that passes without the guard was never testing the
-guard.
+guard. There is one red case for every shipped rule, and they run with the kit's own
+`guardrails.json`, so a pattern that goes loose there turns liveness red.
 
 Every bypass a review found, what closed it, and what is still open:
 [docs/what-slipped.md](docs/what-slipped.md).
@@ -182,18 +186,19 @@ calls = collections.Counter(r["guard"] for r in rows if r["decision"] == "allow"
 denies = collections.Counter((r["guard"], r["rule"]) for r in rows if r["decision"] == "deny")
 for (guard, rule), count in denies.most_common():
     seen = calls[guard] * every + sum(n for (g, _), n in denies.items() if g == guard)
-    print("%-14s %-26s %5d refusals, %.1f%% of its calls" % (guard, rule, count, 100.0 * count / seen))
+    print(f"{guard:<14} {rule:<26} {count:5} refusals, {count / seen:.1%} of its calls")
 PY
 grep '"rule": "wide-chmod"' .guardrails/decisions.jsonl   # then read what one rule refused
 ```
 
 A rule that fires often and whose refusals are all safe commands is costing more
-than it protects: narrow its pattern, allowlist the exact commands, or delete
-it. In the setup these guards came from, two rules were retired that way after
-259 and 466 refusals in six days, none of them a real catch. The log holds the
-commands as typed, so it is created readable by its owner only (mode 600) and
-belongs in a git-ignored `.guardrails/` folder (see the install note). A row that cannot be written
-costs one warning line on stderr and never changes the verdict.
+than it protects: narrow its pattern, allowlist the exact commands, or delete it
+together with its red case. In the setup these guards came from, two rules were
+retired that way after 259 and 466 refusals in six days, none of them a real
+catch. The log holds the commands as typed, so it is created readable by its
+owner only (mode 600) and belongs in a git-ignored `.guardrails/` folder (see
+the install note). A row that cannot be written costs one warning line on stderr
+and never changes the verdict.
 
 ## Wiring it into Claude Code
 
@@ -388,22 +393,21 @@ are blocked, it is that you can still prove, months later, that they are.
 - Guards fail open on a config that is missing, unreadable or malformed,
   deliberately: a config typo must not brick the harness. Each one prints one
   warning on stderr naming the config and what was wrong with it, and liveness
-  is what tells you a guard went quiet. Any other failure inside a guard
-  refuses the call, since Claude Code reads every exit but 2 as allow.
-- The command guard reads the command, not what it runs. A command held in a
-  variable (`$CMD -rf x`) or built by a substitution, an alias from your shell
-  profile, a git alias (`git -c alias.p=push p -f`), a script file that wraps
-  the dangerous call, and a nested `sh -c` more than three levels deep will walk
-  past it. So will script text fed to a shell on its input (`bash <<< '...'`,
-  `echo '...' | bash`, a `bash <<EOF` heredoc), the string `env -S` splits into
-  a command, a `coproc`, the body of a function defined with `function f { ...; }`,
-  and a command run by `timeout`, `xargs` or `find -exec`. Arguments are parsed
-  for `rm` and `git` only; every other rule matches its pattern against the
-  normalized command, falling back to the raw text only when the command cannot
-  be parsed.
-- A `cd` after `&&` is followed as if it ran, so when a command before it fails
-  (`false && cd sub; echo x > guardrails.json`), a later write lands in the
-  folder before the `cd` while the guard checks the folder after it.
+  is what tells you a guard went quiet. Any other failure refuses the call, since
+  Claude Code reads every exit but 2 as allow: a crash, a payload the guard cannot
+  read, or no verdict within 8 seconds.
+- The command guard reads the command, not what it runs. A program held in a
+  variable (`$CMD -rf x`), an alias from your shell profile, a git alias
+  (`git -c alias.p=push p -f`), a script file or a `make` target that holds the
+  dangerous call, and code given to `python3 -c` or `perl -e` will walk past it.
+- Options are parsed for `rm` and `git` only; every other rule matches its pattern
+  against the plain spelling. A bare `git push --force` names no branch, and the guard
+  does not look up which one you are on, so it passes.
+- A protected file can still be changed by a program that is not on the list above (a
+  script, `touch`, `tar`, `git checkout`), by copying a folder over the one that holds
+  it, through a link made earlier in the same command, and under a name the guard
+  cannot see: an argument of a function (`$1`), a variable set outside the command or
+  by `read`, a `~user` path.
 - Exercised with Claude Code. Any harness that can run a hook script and read an
   exit code can use these, but the payload shape is Claude Code's.
 
@@ -418,12 +422,14 @@ are blocked, it is that you can still prove, months later, that they are.
 - `tools/claims-takeover.sh`: takes a claim and ledgers what it displaced.
 - `tools/liveness.sh`: proves every guard in the manifest still goes red.
 - `tools/pre-push-secret-scan.sh`: optional git pre-push hook, refuses a push that adds a credential.
-- `tools/claude_code_guardrails/`: the implementation every shim calls, split into modules, plus the shell reader. Stdlib only.
+- `tools/claude_code_guardrails/`: the implementation every script above calls. Standard library only.
 - `guardrails.json`: one config, holding the rules, allowlist, protected paths, claims and manifest.
 - `demo/`: a fictional workspace and the hook wiring, for the walkthrough.
-- `tests/run-tests.sh`: the suite, real fixtures in temp dirs, no mocks.
+- `tests/run-tests.sh`: the whole suite, side by side; `tests/run-tests.sh folders` runs one topic.
+- `tests/cases/`: the numbered cases, a file per topic. Each drives a real guard in a throwaway project, no mocks.
 - `tests/red/`: one red case per blocked shape; liveness runs these.
-- `tests/demo-transcript.sh`: replays `demo/transcript.json` and checks the image against it.
+- `tests/test_*.py`: every part on its own, and 150 random scripts under real bash and zsh: none the guard lets through may change a protected file.
+- `tests/demo_transcript.py`: replays `demo/transcript.json` and checks the image against it.
 - `docs/what-slipped.md`: every bypass a review found, what closed it, what is still open, and the test that pins it.
 
 State lives in `.guardrails/` inside the project: the approval token, the claims
