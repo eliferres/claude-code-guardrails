@@ -78,8 +78,8 @@ tree once, and every check walks that tree.
 
 A second reader then attacked the new guard by hand, and the random scripts grew harder.
 The last run was 20,000 of them (seeds 50000 to 69999 of `tests/random_scripts.py`), each
-run by real bash and zsh as well. 9,947 changed a protected file. Version 1.2.0 let
-3,357 of those through, this one none.
+run by real bash and zsh as well. About 9,950 changed a protected file. Version 1.2.0
+let about 3,360 of those through, this one none.
 
 | Command shape that slipped | What the guard did | Fix | Test that pins it | Still a limit? |
 |---|---|---|---|---|
