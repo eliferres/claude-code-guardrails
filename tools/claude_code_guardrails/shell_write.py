@@ -22,6 +22,20 @@ from .shell_words import UNKNOWN, brace_expansions, glob_matches, is_glob, plain
 _HARMLESS_WRAPPERS = {"-", "command", "env", "nice", "noglob", "nohup", "sudo", "time"}
 # The letters whose value is a script to run, and those whose value ends the cluster.
 _IN_PLACE = {"perl": ("eE", "ImM"), "ruby": ("e", "Ir"), "sed": ("ef", "")}
+# The options of a copying program whose value is the next word, which is no file it copies.
+_COPY_VALUES = {
+    "install": re.compile(r"-[A-Za-z]*[Bfgmo]|--(?:group|mode|owner|suffix)"),
+    "rsync": re.compile(
+        r"-[A-Za-z0-9]*[BMTef]|--(?:address|backup-dir|block-size|bwlimit|checksum-choice|chmod"
+        r"|chown|compare-dest|compress-choice|compress-level|contimeout|copy-as|copy-dest|debug"
+        r"|exclude|exclude-from|files-from|filter|groupmap|iconv|include|include-from|info"
+        r"|link-dest|log-file|log-file-format|max-alloc|max-delete|max-size|min-size"
+        r"|modify-window|only-write-batch|out-format|partial-dir|password-file|port|read-batch"
+        r"|remote-option|rsh|rsync-path|skip-compress|sockopts|stop-after|stop-at|suffix"
+        r"|temp-dir|timeout|usermap|write-batch)"
+    ),
+}
+_NOTHING = re.compile(r"(?!)")
 _OUTPUT_OPTIONS = {
     "curl": ("o", "--output"),
     "sort": ("o", "--output"),
@@ -172,9 +186,13 @@ def _disk_dump(_: str, args: list[str | None]) -> Iterator[_Target]:
     yield from (_Target(arg[3:]) for arg in args if arg and arg.startswith("of="))
 
 
-def _copied(_: str, args: list[str | None]) -> Iterator[_Target]:
+def _copied(name: str, args: list[str | None]) -> Iterator[_Target]:
     """cp and the like: into a folder every source keeps its own name."""
-    folder, rest = _target_folder(args)
+    takes_value = _COPY_VALUES.get(name, _NOTHING)
+    pairs = zip(["", *args], args)
+    folder, rest = _target_folder(
+        [arg for before, arg in pairs if not takes_value.fullmatch(before or "")]
+    )
     operands = _operands(rest)
     if folder is None and operands:
         folder = operands.pop() if len(operands) > 1 else "."
@@ -182,8 +200,8 @@ def _copied(_: str, args: list[str | None]) -> Iterator[_Target]:
         return
     yield _Target(folder)
     for source in operands:
-        name = os.path.basename(source.rstrip("/")) if source else UNKNOWN
-        yield _Target(os.path.join(folder, name))
+        copy = os.path.basename(source.rstrip("/")) if source else UNKNOWN
+        yield _Target(os.path.join(folder, copy))
 
 
 def _target_folder(args: list[str | None]) -> tuple[str | None, list[str | None]]:
