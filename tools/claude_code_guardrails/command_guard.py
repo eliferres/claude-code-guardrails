@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
-from .config import Config, config_path, project_dir
+from .config import Config, Section, config_path, project_dir
 from .hook import Call, Refusal
 from .shell_folders import placed_commands
 from .shell_parse import parse
@@ -35,20 +35,32 @@ class Rule(NamedTuple):
     allow_in_temp: bool
 
     @classmethod
-    def read(cls, entry: dict[str, Any]) -> Rule:
+    def read(cls, entry: Section) -> Rule:
         """A rule as the config writes it, its commands taken from its pattern if need be."""
-        named = entry.get("commands")
+        pattern, named = entry.pattern("pattern"), entry.strings("commands")
         if not named:
-            opening = _OPENING_NAMES.match(entry["pattern"])
-            named = opening.group(1).split("|") if opening else ()
+            opening = _OPENING_NAMES.match(pattern)
+            named = opening.group(1).split("|") if opening else []
         return cls(
-            entry["id"],
-            entry["pattern"],
-            entry["blocks"],
-            entry["instead"],
-            frozenset(str(name).lower() for name in named),
-            bool(entry.get("allow_in_temp")),
+            entry.text("id"),
+            pattern,
+            entry.text("blocks"),
+            entry.text("instead"),
+            frozenset(name.lower() for name in named),
+            entry.flag("allow_in_temp"),
         )
+
+
+class Allowed(NamedTuple):
+    """One entry of command_guard.allowlist: a pattern for whole commands one rule lets pass."""
+
+    rule: str
+    command: str
+
+    @classmethod
+    def read(cls, entry: Section) -> Allowed:
+        """An entry as the config writes it."""
+        return cls(entry.text("rule"), entry.pattern("command"))
 
 
 class _Reading:
@@ -78,15 +90,13 @@ def guard(call: Call, config: Config) -> Refusal | None:
         return None
     reading = _Reading(command, call.cwd)
     section = config.section("command_guard")
-    rules = [Rule.read(entry) for entry in section.entries("rules")]
-    return _broken_rule(reading, rules, section.entries("allowlist")) or _shell_write(
+    rules, allowlist = section.each("rules", Rule.read), section.each("allowlist", Allowed.read)
+    return _broken_rule(reading, rules, allowlist) or _shell_write(
         reading, config.section("file_lock").strings("protected")
     )
 
 
-def _broken_rule(
-    reading: _Reading, rules: list[Rule], allowlist: list[dict[str, Any]]
-) -> Refusal | None:
+def _broken_rule(reading: _Reading, rules: list[Rule], allowlist: list[Allowed]) -> Refusal | None:
     texts = _rule_texts(reading, rules)
     for rule in rules:
         blocks = rule.blocks
@@ -136,11 +146,9 @@ def _rule_texts(reading: _Reading, rules: list[Rule]) -> list[str]:
         return []
 
 
-def _is_allowed(rule: Rule, reading: _Reading, allowlist: list[dict[str, Any]]) -> bool:
+def _is_allowed(rule: Rule, reading: _Reading, allowlist: list[Allowed]) -> bool:
     for entry in allowlist:
-        if entry.get("rule") == rule.id and re.fullmatch(
-            entry.get("command", r"(?!)"), reading.flat
-        ):
+        if entry.rule == rule.id and re.fullmatch(entry.command, reading.flat):
             return True
     if not rule.allow_in_temp or reading.problem:
         return False

@@ -234,5 +234,41 @@ if [ -z "$MISSED" ] && [ "$EMPTY" -eq 0 ]; then
 else bad "122 an unreadable payload is refused" "passed:$MISSED; empty: exit $EMPTY"; fi
 rm -r "$P"
 
+# The guards need python3. Without one that works they have checked nothing.
+P="$(make_project)"
+mkdir "$P/bin"
+ln -s "$(command -v dirname)" "$P/bin/dirname"
+MISSED=""
+for PYTHON in missing broken; do
+  if [ "$PYTHON" = broken ]; then
+    printf '#!/bin/sh\nexit 1\n' > "$P/bin/python3"
+    chmod +x "$P/bin/python3"
+  fi
+  for GUARD in "$CMD_GUARD" "$LOCK_GUARD" "$CLAIMS_GUARD" "$SYNTAX_GUARD"; do
+    bash_payload "ls" | GUARDRAILS_PROJECT_DIR="$P" PATH="$P/bin" "$BASH" "$GUARD" >/dev/null 2>&1
+    [ $? -eq 2 ] || MISSED="$MISSED $PYTHON:${GUARD##*/}"
+  done
+done
+if [ -z "$MISSED" ]; then
+  ok "126 with no python3 that works, every guard refuses the call"
+else bad "126 a guard that cannot start refuses" "passed:$MISSED"; fi
+
+# A typo in one rule must not switch off the others, nor refuse every command.
+python3 - "$P/guardrails.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+config = json.load(open(path))
+rules = config["command_guard"]["rules"]
+rules[1]["pattern"] = "("
+del rules[2]["instead"]
+json.dump(config, open(path, "w"), indent=2)
+PY
+OUT="$(bash_payload "ls" | GUARDRAILS_PROJECT_DIR="$P" bash "$CMD_GUARD" 2>&1)"; RC=$?
+bash_payload "rm -rf ~/proj" | GUARDRAILS_PROJECT_DIR="$P" bash "$CMD_GUARD" >/dev/null 2>&1; RC2=$?
+if [ "$RC" -eq 0 ] && [ "$RC2" -eq 2 ] && has "rules[1].pattern" "$OUT" && has "rules[2].instead" "$OUT"; then
+  ok "127 a rule with a typo is left out with a warning, and the other rules still refuse"
+else bad "127 a typo in one rule costs that rule only" "exit $RC/$RC2: $OUT"; fi
+rm -r "$P"
+
 
 finish

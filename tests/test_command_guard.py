@@ -116,7 +116,6 @@ class CustomConfigTest(CommandGuardCase):
     def test_an_allowlist_entry_frees_one_whole_command_from_one_rule(self) -> None:
         allowed = [
             {"rule": "other", "command": ".*"},
-            {"rule": "mine"},
             {"rule": "mine", "command": "tool --force a"},
         ]
         self.rules({"pattern": r"\btool\b"}, allowlist=allowed)

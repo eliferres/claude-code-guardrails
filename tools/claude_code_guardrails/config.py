@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import sys
-from typing import Any, NoReturn
+from collections.abc import Callable
+from typing import Any, NoReturn, TypeVar
 
 PROJECT_VARIABLES = ("GUARDRAILS_PROJECT_DIR", "CLAUDE_PROJECT_DIR")
 DENY = 2
+
+T = TypeVar("T")
 
 _JOB_SCRIPTS = {
     "claims-clear": "claims-clear.sh",
@@ -31,23 +36,68 @@ class Section:
     def number(self, key: str, default: int) -> int:
         """A whole number, or the default when the config leaves it out."""
         value = self._values.get(key, default)
-        if not isinstance(value, (int, float)):
-            raise ConfigError(f"{self._name}.{key} must be a number")
-        return int(value)
+        if type(value) is int or (type(value) is float and math.isfinite(value)):
+            return int(value)
+        raise ConfigError(f"{self._name}.{key} must be a number")
+
+    def flag(self, key: str) -> bool:
+        """True or false, which is what the config means by leaving it out."""
+        value = self._values.get(key, False)
+        if not isinstance(value, bool):
+            raise ConfigError(f"{self._name}.{key} must be true or false")
+        return value
+
+    def text(self, key: str) -> str:
+        """A text the config may not leave out."""
+        value = self._values.get(key)
+        if not isinstance(value, str):
+            raise ConfigError(f"{self._name}.{key} must be a string")
+        return value
+
+    def pattern(self, key: str) -> str:
+        """A text that is a regular expression."""
+        text = self.text(key)
+        try:
+            re.compile(text)
+        except re.error as error:
+            raise ConfigError(
+                f"{self._name}.{key} must be a regular expression ({error})"
+            ) from error
+        return text
 
     def strings(self, key: str) -> list[str]:
         """A list of text, empty when the config leaves it out."""
-        value = self._values.get(key) or []
+        value = self._values.get(key, [])
         if not isinstance(value, list) or not all(isinstance(each, str) for each in value):
             raise ConfigError(f"{self._name}.{key} must be a list of strings")
         return value
 
     def entries(self, key: str) -> list[dict[str, Any]]:
         """A list of objects, empty when the config leaves it out."""
-        value = self._values.get(key) or []
+        value = self._values.get(key, [])
         if not isinstance(value, list) or not all(isinstance(each, dict) for each in value):
             raise ConfigError(f"{self._name}.{key} must be a list of objects")
         return value
+
+    def each(self, key: str, read: Callable[[Section], T]) -> list[T]:
+        """What `read` makes of each object in a list.
+
+        One it raises ConfigError for is left out with a warning, so that a typo in one
+        entry does not switch off the others.
+        """
+        made = [
+            _read_or_warn(read, Section(f"{self._name}.{key}[{place}]", entry))
+            for place, entry in enumerate(self.entries(key))
+        ]
+        return [each for each in made if each is not None]
+
+
+def _read_or_warn(read: Callable[[Section], T], entry: Section) -> T | None:
+    try:
+        return read(entry)
+    except ConfigError as error:
+        warn(f"config {config_path()}: {error}; the guard is leaving that entry out")
+        return None
 
 
 class Config:
@@ -60,7 +110,7 @@ class Config:
 
     def section(self, name: str) -> Section:
         """A named section, empty when the config leaves it out."""
-        value = self._values.get(name) or {}
+        value = self._values.get(name, {})
         if not isinstance(value, dict):
             raise ConfigError(f"{name} must be an object")
         return Section(name, value)

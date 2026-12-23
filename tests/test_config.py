@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import io
 import os
 import shutil
 import sys
+from contextlib import redirect_stderr
 from unittest import mock
 
 from claude_code_guardrails import config
-from claude_code_guardrails.config import Config, ConfigError
+from claude_code_guardrails.config import Config, ConfigError, Section
 
 from tests.support import KIT, ProjectCase
 
@@ -16,16 +18,35 @@ class SectionTest(ProjectCase):
         section = Config({}).section("claims")
         self.assertEqual(section.number("ttl_seconds", 5), 5)
         self.assertEqual((section.strings("exempt"), section.entries("rules")), ([], []))
+        self.assertFalse(section.flag("on"))
 
     def test_a_value_of_the_wrong_kind_is_named(self) -> None:
-        section = Config({"claims": {"a": "text", "b": [1]}}).section("claims")
-        with self.assertRaisesRegex(ConfigError, "claims.a must be a number"):
-            section.number("a", 1)
-        for key in ("a", "b"):
+        values = {"a": "text", "b": [1], "c": True, "d": float("inf"), "e": None, "f": "("}
+        section = Config({"claims": values}).section("claims")
+        for key in ("a", "c", "d", "e"):
+            with self.assertRaisesRegex(ConfigError, f"claims.{key} must be a number"):
+                section.number(key, 1)
+        with self.assertRaisesRegex(ConfigError, "claims.a must be true or false"):
+            section.flag("a")
+        with self.assertRaisesRegex(ConfigError, "claims.left_out must be a string"):
+            section.text("left_out")
+        with self.assertRaisesRegex(ConfigError, r"claims.f must be a regular expression \(miss"):
+            section.pattern("f")
+        for key in ("a", "b", "e"):
             with self.assertRaisesRegex(ConfigError, f"claims.{key} must be a list of strings"):
                 section.strings(key)
             with self.assertRaisesRegex(ConfigError, f"claims.{key} must be a list of objects"):
                 section.entries(key)
+
+    def test_an_entry_that_cannot_be_read_is_left_out_alone(self) -> None:
+        def name(entry: Section) -> str:
+            return entry.text("name")
+
+        section = Config({"x": {"list": [{"name": "a"}, {}, {"name": "b"}]}}).section("x")
+        with redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(section.each("list", name), ["a", "b"])
+        self.assertIn("x.list[1].name must be a string; the guard is leaving", said.getvalue())
+        self.assertEqual(said.getvalue().count("\n"), 1)
 
 
 class PlaceTest(ProjectCase):

@@ -78,6 +78,9 @@ class RunTest(ProjectCase):
             "{": "Expecting",
             "[]": "JSON object",
             '{"file_lock": 1}': "object",
+            '{"file_lock": []}': "object",
+            '{"file_lock": null}': "object",
+            '{"file_lock": {"protected": null}}': "list of strings",
         }.items():
             with self.subTest(text):
                 self.write("guardrails.json", text)
