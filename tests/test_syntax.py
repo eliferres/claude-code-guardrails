@@ -49,7 +49,18 @@ class FileAfterTest(ProjectCase):
         self.assertEqual(self.after("MultiEdit", edits="x"), "notes/n.txt as it was\n")
 
 
-class ProblemCase(ProjectCase):
+class PatientCase(ProjectCase):
+    """The guard waits seconds for a parser, and a busy machine can take longer to start one."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        for limit in ("hook.TIME_LIMIT_SECONDS", "syntax.PARSE_SECONDS"):
+            patched = mock.patch(f"claude_code_guardrails.{limit}", 60)
+            patched.start()
+            self.addCleanup(patched.stop)
+
+
+class ProblemCase(PatientCase):
     def assert_problem(self, path: str, text: str, problem: str) -> None:
         self.assertIn(problem, syntax_problem(path, text) or "no problem")
 
@@ -150,7 +161,7 @@ class EmbeddedTest(ProblemCase):
         self.assert_problem("a.sh", deep, "body opening at line 2")
 
 
-class GuardTest(ProjectCase):
+class GuardTest(PatientCase):
     config: ClassVar[dict[str, Any]] = {
         "syntax_check": {"paths": ["tools/*"]},
         "decision_log": {"sample_allow_every": 0},
