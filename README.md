@@ -436,7 +436,10 @@ are blocked, it is that you can still prove, months later, that they are.
     another program decodes (`base64 -d | sh`), and code given to `python3 -c` or
     `perl -e`;
   - an alias from your shell profile, a git alias (`git -c alias.p=push p -f`), and a
-    wrapper the guard does not know (`uv run`, `npx`).
+    wrapper the guard does not know (`uv run`, `npx`);
+  - what only macOS's own bash (3.2) runs: it finds the end of a `$(...)` or `<(...)` by
+    counting brackets, those in the text of a heredoc included, and so runs on where
+    every other shell sees text or stops.
 - Options are parsed for `rm` and `git` only; every other rule matches its pattern
   against the plain spelling. A push passes when the command does not say that it goes
   to `main`: a bare `git push --force`, one to `HEAD` or `$BRANCH`, one with its
