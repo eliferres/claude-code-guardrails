@@ -164,7 +164,7 @@ def _range(inner: str) -> list[str]:
     start, stop = (ord(first), ord(last)) if letters else (int(first), int(last))
     stride = max(abs(int(step)), 1)
     if abs(stop - start) // stride >= BRACE_LIMIT:
-        raise UnreadableError(f"a brace range of more than {BRACE_LIMIT} values")
+        return ["[0-9-]*"]  # letters never come to so many
     values = range(start, stop + 1, stride) if start <= stop else range(start, stop - 1, -stride)
     if letters:
         return [quote(chr(value)) for value in values]

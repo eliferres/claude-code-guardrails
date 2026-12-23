@@ -70,7 +70,11 @@ class BraceTest(unittest.TestCase):
         self.assertEqual(brace_expansions("{,}"), [])
 
     def test_a_list_of_more_words_than_the_limit_is_refused(self) -> None:
-        for word in ("{a,b}" * 11, f"{{1..{BRACE_LIMIT + 1}}}"):
-            with self.subTest(word), self.assertRaises(UnreadableError):
-                brace_expansions(word)
+        with self.assertRaises(UnreadableError):
+            brace_expansions("{a,b}" * 11)
         self.assertEqual(len(brace_expansions("{a,b}" * 10)), BRACE_LIMIT)
+
+    def test_a_longer_range_of_numbers_is_one_glob(self) -> None:
+        self.assertEqual(len(brace_expansions(f"{{1..{BRACE_LIMIT}}}")), BRACE_LIMIT)
+        self.assertEqual(brace_expansions(f"a{{1..{BRACE_LIMIT + 1}}}.b"), ["a[0-9-]*.b"])
+        self.assertEqual(brace_expansions("{0..9999999..-3}"), ["[0-9-]*"])
