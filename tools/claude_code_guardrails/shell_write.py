@@ -23,16 +23,22 @@ _HARMLESS_WRAPPERS = {"-", "command", "env", "nice", "noglob", "nohup", "sudo", 
 # The letters whose value is a script to run, and those whose value ends the cluster.
 _IN_PLACE = {"perl": ("eE", "ImM"), "ruby": ("e", "Ir"), "sed": ("ef", "")}
 # The options of a copying program whose value is the next word, which is no file it copies.
+# rsync's are those in the option table of its version 3.5.0.
 _COPY_VALUES = {
-    "install": re.compile(r"-[A-Za-z]*[Bfgmo]|--(?:group|mode|owner|suffix)"),
+    "cp": re.compile(r"-[A-Za-z]*S|--(?:no-preserve|sparse|suffix)"),
+    "install": re.compile(r"-[A-Za-z]*[BSfgmo]|--(?:group|mode|owner|strip-program|suffix)"),
+    "ln": re.compile(r"-[A-Za-z]*S|--suffix"),
+    "mv": re.compile(r"-[A-Za-z]*S|--suffix"),
     "rsync": re.compile(
-        r"-[A-Za-z0-9]*[BMTef]|--(?:address|backup-dir|block-size|bwlimit|checksum-choice|chmod"
-        r"|chown|compare-dest|compress-choice|compress-level|contimeout|copy-as|copy-dest|debug"
-        r"|exclude|exclude-from|files-from|filter|groupmap|iconv|include|include-from|info"
-        r"|link-dest|log-file|log-file-format|max-alloc|max-delete|max-size|min-size"
-        r"|modify-window|only-write-batch|out-format|partial-dir|password-file|port|read-batch"
-        r"|remote-option|rsh|rsync-path|skip-compress|sockopts|stop-after|stop-at|suffix"
-        r"|temp-dir|timeout|usermap|write-batch)"
+        r"-[A-Za-z0-9]*[@BMTef]|--(?:address|backup-dir|block-size|bwlimit|cc|checksum-choice"
+        r"|checksum-seed|chmod|chown|compare-dest|compress-choice|compress-level"
+        r"|compress-threads|config|confine-root|contimeout|copy-as|copy-dest|debug|dparam"
+        r"|early-input|exclude|exclude-from|files-from|filter|groupmap|iconv|include"
+        r"|include-from|info|link-dest|log-file|log-file-format|log-format|max-alloc|max-delete"
+        r"|max-size|min-size|modify-window|only-write-batch|out-format|outbuf|partial-dir"
+        r"|password-file|port|protocol|read-batch|remote-option|rsh|rsync-path|skip-compress"
+        r"|sockopts|stderr|stop-after|stop-at|suffix|temp-dir|time-limit|timeout|usermap"
+        r"|write-batch|zc|zl|zt)"
     ),
 }
 _NOTHING = re.compile(r"(?!)")

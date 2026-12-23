@@ -190,6 +190,11 @@ refuses "133 a protected name put together from parts is read" \
 refuses "134 an option's value after the files is not the file a copy writes" \
   "rsync x guardrails.json --exclude b" \
   "install x guardrails.json -m 644"
+refuses "145 that holds for every option of rsync, and for the backup suffix of cp and ln" \
+  "rsync x guardrails.json --protocol 31" \
+  "rsync x guardrails.json -@ 1" \
+  "cp x guardrails.json -S .bak" \
+  "ln x guardrails.json --suffix .bak"
 
 rm -r "$P"
 

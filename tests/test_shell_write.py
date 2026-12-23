@@ -54,6 +54,8 @@ class TargetTest(WriteCase):
             "ln -s x tools/a.sh", "ln -s x/guardrails.json", "cp x tools/a.sh -v",
             "rsync x tools/a.sh --exclude b", "rsync -avze ssh x tools/a.sh -f b",
             "rsync --delete x tools/", "install x tools/a.sh -m 755",
+            "rsync x tools/a.sh --protocol 31", "rsync x tools/a.sh -@ 1", "cp x tools/a.sh -S .b",
+            "cp x tools/a.sh --sparse always", "ln x tools/a.sh --suffix .b",
         )  # fmt: skip
         self.assert_passes(
             "cp tools/a.sh x", "cp guardrails.json notes", "cp x", "cp", "cp -t", "cp x $X",
