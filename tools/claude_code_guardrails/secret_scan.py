@@ -1,30 +1,47 @@
 """The git pre-push secret scan."""
 
+from __future__ import annotations
+
 import fnmatch
 import os
 import re
 import subprocess
 import sys
-from typing import Iterator, List, Optional, Tuple
+from collections.abc import Iterable, Iterator
+from typing import NamedTuple
 
-from .config import DENY, PROG
-
+from .config import DENY, program_name
 
 # Credential shapes with a fixed vendor prefix or frame, after the public gitleaks
 # rule set. A prefix makes a hit nearly certain, which is what lets a push be
 # refused outright.
 SECRET_SHAPES = [
     ("aws-access-key", re.compile(r"\b(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}\b")),
-    ("github-token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b")),
+    (
+        "github-token",
+        re.compile(
+            r"\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b"
+            r"|\bghs_[0-9]+_eyJ[A-Za-z0-9_-]{10,}"  # an app's, with a JWT in it
+        ),
+    ),
     ("gitlab-token", re.compile(r"\bglpat-[A-Za-z0-9_-]{20}\b")),
     ("slack-token", re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}")),
     ("stripe-key", re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{24,}\b")),
     ("anthropic-key", re.compile(r"\bsk-ant-(?:api|admin)[0-9]{2}-[A-Za-z0-9_-]{80,}")),
-    ("openai-key", re.compile(r"\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,}|\bsk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}\b")),
+    (
+        "openai-key",
+        re.compile(
+            r"\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,}"
+            r"|\bsk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}\b"
+        ),
+    ),
     ("google-api-key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("npm-token", re.compile(r"\bnpm_[A-Za-z0-9]{36}\b")),
     ("private-key", re.compile(r"-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----")),
-    ("slack-webhook", re.compile(r"https://hooks\.slack\.com/(?:services|workflows)/[A-Za-z0-9+/]{30,}")),
+    (
+        "slack-webhook",
+        re.compile(r"https://hooks\.slack\.com/(?:services|workflows)/[A-Za-z0-9+/]{30,}"),
+    ),
     ("sendgrid-key", re.compile(r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b")),
     ("huggingface-token", re.compile(r"\bhf_[A-Za-z]{34}\b")),
     ("pypi-token", re.compile(r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}")),
@@ -35,105 +52,185 @@ SECRET_SHAPES = [
 # "your-api-key-here" and references such as ${DB_PASSWORD} out of it. An
 # unquoted value that is a call or a dotted name (b64encode(raw), cfg.api_token)
 # is code computing a secret, not a secret.
-GENERIC_SECRET = re.compile(
-    r"(?i)[a-z0-9_.-]*(?:api[_-]?key|secret|token|passw(?:or)?d|access[_-]?key)[a-z0-9_.-]*"
-    r"[\"']?\s*[:=]\s*[\"']?([A-Za-z0-9_+/=.-]{16,})")
-ZERO_SHA = re.compile(r"^0+$")
+_GENERIC_SECRET = re.compile(
+    r"(?:api[_-]?key|secret|token|passw(?:or)?d|access[_-]?key)[a-z0-9_.-]{0,100}"
+    r"[\"']?\s*[:=]\s*([\"']?)([A-Za-z0-9_+/=.-]{16,})(.?)",
+    re.IGNORECASE,
+)
+_DOTTED_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
+
+# A push sends the commits themselves, not those a `git replace` shows in their place.
+_GIT = ("git", "--no-replace-objects")
+_LOG = (
+    "log", "-p", "-U0", "--cc", "--text", "--no-renames", "--no-color", "--no-ext-diff",
+    "--no-textconv",
+    "--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=ACMRT", "--format=commit %H",
+)  # fmt: skip
+_NO_COMMIT = re.compile(r"0+")
+_ESCAPED = re.compile(rb"\\([0-7]{3}|.)")
+_ESCAPES = {
+    b"a": b"\a",
+    b"b": b"\b",
+    b"f": b"\f",
+    b"n": b"\n",
+    b"r": b"\r",
+    b"t": b"\t",
+    b"v": b"\v",
+}
 
 
-def secret_shape(line: str) -> Optional[str]:
+class Finding(NamedTuple):
+    """A credential shape in a line a commit adds. The line itself is never kept."""
+
+    ref: str
+    path: str
+    shape: str
+    commit: str
+
+
+class Added(NamedTuple):
+    """A line that a commit adds to a file."""
+
+    commit: str
+    path: str
+    text: str
+
+
+def secret_shape(line: str) -> str | None:
+    """The first credential shape in a line of text, or None."""
     for rule, shape in SECRET_SHAPES:
         if shape.search(line):
             return rule
-    for match in GENERIC_SECRET.finditer(line):
-        value = match.group(1)
-        quoted = line[match.start(1) - 1:match.start(1)] in ("'", '"')
-        after = line[match.end(1):match.end(1) + 1]
-        expression = after in ("(", "[") or re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+", value)
-        if (quoted or not expression) and re.search(r"[A-Za-z]", value) and re.search(r"[0-9]", value):
+    for quote, value, after in _GENERIC_SECRET.findall(line):
+        expression = after in ("(", "[") or _DOTTED_NAME.fullmatch(value)
+        mixed = re.search(r"[A-Za-z]", value) and re.search(r"[0-9]", value)
+        if mixed and (quote or not expression):
             return "generic-secret"
     return None
 
 
-def git(args: List[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-c", "core.quotePath=false"] + args,
-                          capture_output=True, text=True, errors="replace")
+def _git(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [*_GIT, *args], capture_output=True, text=True, errors="replace", check=False
+    )
 
 
-def added_lines(revisions: List[str]) -> Iterator[Tuple[str, str, str]]:
-    """-> (commit, path, line) for every line each commit in the range adds. Each
-    commit is read on its own, so a key added and removed again before the push is
-    still found: it is in the history the push publishes."""
-    result = git(["log", "-p", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
-                  "--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=ACMR",
-                  "--format=commit %H"] + revisions)
-    if result.returncode != 0:
-        raise RuntimeError(result.stderr.strip() or "git log failed")
-    commit, path, in_header = "", "", False
-    for line in result.stdout.split("\n"):
-        if line.startswith("commit "):
-            commit, path, in_header = line[7:], "", False
-        elif line.startswith("diff --git "):
+def added_lines(revisions: list[str]) -> Iterator[Added]:
+    """Every line each commit in the range adds, a merge's own changes included.
+
+    Each commit is read on its own, so a key added and removed again before the push
+    is still found: it is in the history the push publishes. Raises RuntimeError
+    when git cannot read the range.
+    """
+    command = [*_GIT, *_LOG, *revisions, "--"]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as log:
+        assert log.stdout is not None and log.stderr is not None
+        yield from _added_in(log.stdout)
+        said = log.stderr.read().decode("utf-8", "replace").strip()
+    if log.returncode != 0:
+        raise RuntimeError(said or "git log failed")
+
+
+def _added_in(diff: Iterable[bytes]) -> Iterator[Added]:
+    """The added lines of a `git log -p`. One a merge adds itself has a + for every parent."""
+    commit, path, parents, in_header = "", "", 1, False
+    for line in diff:
+        if line.startswith(b"commit "):
+            commit, path, in_header = line[7:].decode().strip(), "", False
+        elif line.startswith(b"diff --"):
             path, in_header = "", True
-        elif in_header:
-            if line.startswith("+++ b/"):
-                path = line[6:]
-            elif line.startswith("@@"):
-                in_header = False
-        elif path and line.startswith("+"):
-            yield commit, path, line[1:]
+        elif in_header and line.startswith(b"+++ "):
+            path = _file_name(line[4:].rstrip(b"\n"))
+        elif line.startswith(b"@@"):
+            parents, in_header = len(line) - len(line.lstrip(b"@")) - 1, False
+        elif path and line[:parents] == b"+" * parents:
+            added = line[parents:].replace(b"\0", b"")  # which UTF-16 has between its letters
+            for text in re.split(r"[\r\n]", added.decode("utf-8", "replace")):
+                yield Added(commit, path, text)
 
 
-def allowed_paths(top: str) -> List[str]:
+def _file_name(field: bytes) -> str:
+    """The path in a +++ line: `b/name`, with a tab after one that holds a space, or quoted."""
+    if field.startswith(b'"'):
+        field = _ESCAPED.sub(_unescaped, field.rstrip(b"\t")[1:-1])
+    else:
+        field = field.rstrip(b"\t")
+    return field[2:].decode("utf-8", "replace") if field.startswith(b"b/") else ""
+
+
+def _unescaped(match: re.Match[bytes]) -> bytes:
+    escape = match.group(1)
+    return bytes([int(escape, 8) & 0xFF]) if len(escape) == 3 else _ESCAPES.get(escape, escape)
+
+
+def _allowed_paths(top: str) -> list[str]:
     try:
-        with open(os.path.join(top, ".secret-scan-allow")) as handle:
-            return [line.strip() for line in handle if line.strip() and not line.startswith("#")]
+        with open(os.path.join(top, ".secret-scan-allow"), encoding="utf-8") as handle:
+            lines = [line.strip() for line in handle]
     except OSError:
         return []
+    return [line for line in lines if line and not line.startswith("#")]
 
 
-def secret_scan(argv: List[str]) -> int:
-    """git pre-push hook: git runs it as `<hook> <remote name> <url>` and passes
-    "<local ref> <local sha> <remote ref> <remote sha>" on stdin, one line per ref
-    being pushed. Exit 1 refuses the whole push."""
-    top = git(["rev-parse", "--show-toplevel"])
-    if top.returncode != 0:
-        sys.stderr.write("%s: not inside a git repository\n" % PROG)
-        return DENY
-    allow = allowed_paths(top.stdout.strip())
-    # Only this remote's own tracking branches say what it already has: a commit on
-    # a private mirror is still new to a public remote. Pushing to a bare URL, with
-    # no tracking branches at all, scans everything the pushed tip reaches.
-    remote = argv[0] if argv else ""
-    known_remote = remote in git(["remote"]).stdout.split()
-    already_there = ["--not", "--remotes=%s" % remote] if known_remote else []
-    findings = []
-    for line in sys.stdin.read().splitlines():
+def _new_commits(local: str, remote_tip: str, remote: str) -> list[str]:
+    """The revisions a push of `local` publishes to a remote.
+
+    Only this remote's own tracking branches say what it already has: a commit on a
+    private mirror is still new to a public remote. For a new branch, or a remote tip
+    this clone has never seen, they are all there is to go by; a push to a bare URL
+    has none and scans everything the pushed tip reaches.
+    """
+    if not _NO_COMMIT.fullmatch(remote_tip) and _git("cat-file", "-e", remote_tip).returncode == 0:
+        return [f"{remote_tip}..{local}"]
+    tracked = remote in _git("remote").stdout.split()
+    return [local, *(["--not", f"--remotes={remote}"] if tracked else [])]
+
+
+def _findings(pushed: list[str], remote: str, allowed: list[str]) -> set[Finding]:
+    found = set()
+    for line in pushed:
         fields = line.split()
-        if len(fields) != 4 or ZERO_SHA.match(fields[1]):
+        if len(fields) != 4 or _NO_COMMIT.fullmatch(fields[1]):
             continue  # a deleted ref publishes nothing new
-        local_sha, remote_sha = fields[1], fields[3]
-        known = not ZERO_SHA.match(remote_sha) and git(["cat-file", "-e", remote_sha]).returncode == 0
-        # A new branch, or a remote tip this clone has never seen: scan every commit
-        # this remote's tracking branches do not already hold.
-        revisions = ["%s..%s" % (remote_sha, local_sha)] if known else [local_sha] + already_there
-        try:
-            for commit, path, text in added_lines(revisions):
-                rule = secret_shape(text)
-                if rule and not any(fnmatch.fnmatch(path, pattern) for pattern in allow):
-                    findings.append((fields[2], commit[:10], path, rule))
-        except RuntimeError as error:
-            sys.stderr.write("%s: cannot read the pushed commits: %s\n" % (PROG, error))
-            return DENY
-    if not findings:
+        _, local, ref, remote_tip = fields
+        for commit, path, text in added_lines(_new_commits(local, remote_tip, remote)):
+            shape = secret_shape(text)
+            if shape and not any(fnmatch.fnmatch(path, pattern) for pattern in allowed):
+                found.add(Finding(ref, path, shape, commit[:10]))
+    return found
+
+
+def secret_scan(argv: list[str]) -> int:
+    """The pre-push hook: exit 1 refuses the whole push.
+
+    git runs it as `<hook> <remote name> <url>` and passes "<local ref> <local sha>
+    <remote ref> <remote sha>" on stdin, one line for each ref being pushed.
+    """
+    top = _git("rev-parse", "--show-toplevel")
+    if top.returncode != 0:
+        sys.stderr.write(f"{program_name()}: not inside a git repository\n")
+        return DENY
+    remote = argv[0] if argv else ""
+    try:
+        found = _findings(
+            sys.stdin.read().splitlines(), remote, _allowed_paths(top.stdout.rstrip("\n"))
+        )
+    except RuntimeError as error:
+        sys.stderr.write(f"{program_name()}: cannot read the pushed commits: {error}\n")
+        return DENY
+    if not found:
         return 0
-    sys.stderr.write("secret-scan: this push adds credential-shaped text. The values are not printed.\n")
-    for ref, commit, path, rule in sorted(set(findings)):
-        sys.stderr.write("  %s  %s  (%s, commit %s)\n" % (ref, path, rule, commit))
+    lines = [
+        f"  {ref}  {path}  ({shape}, commit {commit})\n"
+        for ref, path, shape, commit in sorted(found)
+    ]
     sys.stderr.write(
-        "  A real key: take it out of every commit in this push (git rebase -i, or git commit\n"
+        "secret-scan: this push adds credential-shaped text. The values are not printed.\n"
+        + "".join(lines)
+        + "  A real key: take it out of every commit in this push (git rebase -i, or git commit\n"
         "  --amend for the last one), keep it in an environment variable or a secrets manager,\n"
         "  and rotate it if a copy has ever left this machine.\n"
         "  A fake key in a test fixture: list the path in .secret-scan-allow at the top of the\n"
-        "  repository, one glob per line.\n")
+        "  repository, one glob per line.\n"
+    )
     return 1

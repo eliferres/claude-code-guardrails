@@ -1,114 +1,148 @@
 """Liveness: prove every guard in the manifest still goes red."""
 
-import json
+from __future__ import annotations
+
 import os
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from concurrent.futures import ThreadPoolExecutor
+from typing import NamedTuple
 
-from .config import DENY, KIT_ROOT, PROG
+from .config import DENY, ConfigError, Section, kit_root, load_config, program_name
 
-
-def run_red_test(script: str, guard: str) -> int:
-    """Red tests get the guard under test in $GUARD and nothing else from this process:
-    an inherited GUARDRAILS_* variable would leak the caller's project into a test."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GUARDRAILS_")}
-    env["GUARD"] = guard
-    try:
-        return subprocess.run(["bash", script], env=env, timeout=60,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
-    except subprocess.TimeoutExpired:
-        return 124
+RED_TEST_SECONDS = 60
+AT_ONCE = 4
 
 
-def _read_manifest(manifest_path: str) -> Tuple[Optional[List[Dict[str, Any]]], Optional[str]]:
-    """-> (guards, None) on success, or (None, error text) — liveness turns the error
-    into the same FAIL message the old inline try/except printed."""
-    try:
-        with open(manifest_path) as handle:
-            return json.load(handle).get("guards") or [], None
-    except Exception as error:
-        return None, str(error)
+class Entry(NamedTuple):
+    """A guard in the manifest: its script, and the cases that must make it refuse."""
+
+    id: str
+    script: str
+    red_tests: tuple[str, ...]
 
 
-def _unlisted_guard_problems(manifest: List[Dict[str, Any]], tools_dir: str) -> List[str]:
-    """An installed *-guard.sh the manifest doesn't list is one liveness never exercises."""
-    listed = {entry.get("script") for entry in manifest}
-    problems = []
-    for name in sorted(os.listdir(tools_dir)):
-        if name.endswith("-guard.sh") and "tools/" + name not in listed:
-            problems.append("%s is installed but missing from the manifest — an unlisted guard is "
-                            "one nobody is testing" % name)
-    return problems
+class _Report(NamedTuple):
+    """What checking one guard found: lines to print, and problems."""
+
+    lines: list[str]
+    problems: list[str]
 
 
-def _check_guard(entry: Dict[str, Any], stub: str, verbose: bool) -> Tuple[List[str], List[str]]:
-    """Runs one guard's red tests against itself and against the no-op stub, so a
-    passing red case proves the guard blocked it rather than proving nothing."""
-    problems, lines = [], []
-    guard_id = entry.get("id", "?")
-    script = os.path.join(KIT_ROOT, entry.get("script", ""))
-    if not os.access(script, os.X_OK):
-        problems.append("%s: %s is missing or not executable" % (guard_id, entry.get("script")))
-        return problems, lines
-    red_tests = entry.get("red_tests") or []
-    if not red_tests:
-        problems.append("%s: no red test — a guard nobody proves can still block is a guard "
-                        "nobody can trust" % guard_id)
-        return problems, lines
-    for relative in red_tests:
-        test = os.path.join(KIT_ROOT, relative)
-        if not os.path.isfile(test):
-            problems.append("%s: red test %s is missing" % (guard_id, relative))
-            continue
-        if run_red_test(test, script) != 0:
-            problems.append("%s: red case %s did NOT block — the guard has gone quiet"
-                            % (guard_id, relative))
-        elif run_red_test(test, stub) == 0:
-            problems.append("%s: red case %s passes with the guard stubbed out — it proves "
-                            "nothing" % (guard_id, relative))
-        elif verbose:
-            lines.append("  red %s" % relative)
-    lines.append("%-18s %d red case(s)" % (guard_id, len(red_tests)))
-    return problems, lines
+def liveness(argv: list[str]) -> int:
+    """Runs every red case against its guard.
 
-
-def _print_liveness_report(lines: List[str], problems: List[str], guard_count: int) -> int:
-    for line in lines:
-        print(line)
-    if problems:
-        print("\nLIVENESS: FAIL (%d problem(s))" % len(problems))
-        for problem in problems:
-            print("  - %s" % problem)
-        return 1
-    print("\nLIVENESS: PASS — %d guard(s), every one still goes red on demand." % guard_count)
-    return 0
-
-
-def liveness(argv: List[str]) -> int:
-    """Always checks the kit it ships inside, so CI cannot be pointed at a friendlier copy."""
-    verbose = "--verbose" in argv
+    It checks the kit it ships in and no other, so CI cannot be pointed at a friendlier copy.
+    """
+    kit = kit_root()
     needed = ("guardrails.json", "tools", os.path.join("tests", "noop-guard.sh"))
-    missing = [name for name in needed if not os.path.exists(os.path.join(KIT_ROOT, name))]
+    missing = [name for name in needed if not os.path.exists(os.path.join(kit, name))]
     if missing:
-        sys.stderr.write("%s: %s has no %s; run it inside a kit checkout\n"
-                         % (PROG, KIT_ROOT, ", ".join(missing)))
+        sys.stderr.write(
+            f"{program_name()}: {kit} has no {', '.join(missing)}; run it inside a kit checkout\n"
+        )
         return DENY
-    manifest_path = os.path.join(KIT_ROOT, "guardrails.json")
-    manifest, error = _read_manifest(manifest_path)
-    if error is not None:
-        print("LIVENESS: cannot read %s (%s)" % (manifest_path, error))
+    manifest_path = os.path.join(kit, "guardrails.json")
+    try:
+        manifest = _manifest(manifest_path)
+    except ConfigError as error:
+        print(f"LIVENESS: cannot read {manifest_path} ({error})")
         return 1
-
-    problems, lines = [], []
+    problems = _unlisted(kit, manifest)
     if not manifest:
-        problems.append("guardrails.json lists no guards — nothing is being proved")
-    problems.extend(_unlisted_guard_problems(manifest, os.path.join(KIT_ROOT, "tools")))
+        problems.insert(0, "guardrails.json lists no guards — nothing is being proved")
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        reports = [_check(kit, entry, "--verbose" in argv, pool) for entry in manifest]
+    for report in reports:
+        for line in report.lines:
+            print(line)
+        problems += report.problems
+    return _verdict(problems, len(manifest))
 
-    stub = os.path.join(KIT_ROOT, "tests", "noop-guard.sh")
-    for entry in manifest:
-        guard_problems, guard_lines = _check_guard(entry, stub, verbose)
-        problems.extend(guard_problems)
-        lines.extend(guard_lines)
 
-    return _print_liveness_report(lines, problems, len(manifest))
+def _manifest(path: str) -> list[Entry]:
+    """The guards the config lists. Raises ConfigError: a list with a mistake proves nothing."""
+    return [
+        Entry(
+            str(each.get("id", "?")),
+            str(each.get("script", "")),
+            tuple(Section("guards", each, strict=True).strings("red_tests")),
+        )
+        for each in load_config(path, strict=True).entries("guards")
+    ]
+
+
+def _unlisted(kit: str, manifest: list[Entry]) -> list[str]:
+    """An installed *-guard.sh the manifest does not list is one liveness never runs."""
+    listed = {entry.script for entry in manifest}
+    return [
+        f"{name} is installed but missing from the manifest"
+        " — an unlisted guard is one nobody is testing"
+        for name in sorted(os.listdir(os.path.join(kit, "tools")))
+        if name.endswith("-guard.sh") and f"tools/{name}" not in listed
+    ]
+
+
+def _check(kit: str, entry: Entry, verbose: bool, pool: ThreadPoolExecutor) -> _Report:
+    if not entry.script or not os.access(os.path.join(kit, entry.script), os.X_OK):
+        script = entry.script or "its script"
+        return _Report([], [f"{entry.id}: {script} is missing or not executable"])
+    if not entry.red_tests:
+        untested = "a guard nobody proves can still block is a guard nobody can trust"
+        return _Report([], [f"{entry.id}: no red test — {untested}"])
+    problems = list(pool.map(lambda test: _red_test_problem(kit, entry, test), entry.red_tests))
+    shown = [
+        f"  red {test}"
+        for test, problem in zip(entry.red_tests, problems)
+        if verbose and not problem
+    ]
+    return _Report(
+        [*shown, f"{entry.id:<18} {len(entry.red_tests)} red case(s)"],
+        [f"{entry.id}: {problem}" for problem in problems if problem],
+    )
+
+
+def _red_test_problem(kit: str, entry: Entry, test: str) -> str:
+    """Runs a red case against its guard and against a stub that never refuses.
+
+    Passing with the guard and failing with the stub is what shows that the guard
+    did the refusing.
+    """
+    path = os.path.join(kit, test)
+    if not os.path.isfile(path):
+        return f"red test {test} is missing"
+    if not _passes(path, os.path.join(kit, entry.script)):
+        return f"red case {test} did NOT block — the guard has gone quiet"
+    if _passes(path, os.path.join(kit, "tests", "noop-guard.sh")):
+        return f"red case {test} passes with the guard stubbed out — it proves nothing"
+    return ""
+
+
+def _passes(test: str, guard: str) -> bool:
+    """Runs a red case with its guard in $GUARD.
+
+    An inherited GUARDRAILS_* variable would leak the caller's project into it.
+    """
+    kept = {name: value for name, value in os.environ.items() if not name.startswith("GUARDRAILS_")}
+    try:
+        result = subprocess.run(
+            ["bash", test],
+            env={**kept, "GUARD": guard},
+            timeout=RED_TEST_SECONDS,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return False
+    return result.returncode == 0
+
+
+def _verdict(problems: list[str], guards: int) -> int:
+    if problems:
+        print(f"\nLIVENESS: FAIL ({len(problems)} problem(s))")
+        for problem in problems:
+            print(f"  - {problem}")
+        return 1
+    print(f"\nLIVENESS: PASS — {guards} guard(s), every one still goes red on demand.")
+    return 0

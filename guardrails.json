@@ -10,7 +10,7 @@
       },
       {
         "id": "blanket-git-stage",
-        "pattern": "\\bgit\\s+(?:-C\\s+\\S+\\s+)*add(?=\\s)(?!(?:(?!\\s--(?:\\s|$))[^|;&])*\\s(?:-[a-zA-Z]*n[a-zA-Z]*|--dry-run)(?=\\s|$))\\s+(?:[^|;&]*\\s)?(?:-A|--all|(['\"]?)(?:\\.(?:/\\*?)?|:/\\*?|\\*(?:\\*(?:/\\*)?)?)\\1)(?=\\s|$)",
+        "pattern": "\\bgit\\s+(?:-C\\s+\\S+\\s+)*add(?=\\s)(?!(?:(?!\\s--(?:\\s|$))[^|;&])*\\s(?:-[a-zA-Z]*n[a-zA-Z]*|--dry-run)(?=\\s|$))\\s+(?:[^|;&]*\\s)?(?:-A|--all|(['\"]?)(?:\\.{1,2}(?:/\\.{1,2})*(?:/\\*?)?|:/\\*?|\\*(?:\\*(?:/\\*)?)?)\\1)(?=\\s|$)",
         "blocks": "blanket staging (git add -A / . / :/ / '*'), which sweeps up secrets, local state files and unrelated edits",
         "instead": "stage the files you changed by name: git add src/thing.py tests/test_thing.py"
       },
@@ -22,14 +22,14 @@
       },
       {
         "id": "force-push-protected",
-        "pattern": "\\bgit\\s+(-C\\s+\\S+\\s+)*push\\b(?=[^|;&]*(--force(?!-with-lease)|\\s-f(\\s|$)))(?=[^|;&]*\\b(main|master)\\b)",
-        "blocks": "a force-push to a protected branch, which rewrites history other people have already pulled",
+        "pattern": "\\bgit\\s+(-C\\s+\\S+\\s+)*push\\b(?=[^|;&]*\\s--mirror(?=\\s|$)|(?=[^|;&]*\\s(?:--force|--delete|-[fd])(?=\\s|$))[^|;&]*(?:\\s--all(?=\\s|$)|(?<![\\w/.-])(?:refs/heads/)?(?:main|master)(?![\\w/.-])))",
+        "blocks": "a force-push to a protected branch, or its deletion, which rewrites history other people have already pulled",
         "instead": "push a branch and open a pull request, or use --force-with-lease on your own branch"
       },
       {
         "id": "curl-pipe-to-shell",
         "commands": ["curl", "wget"],
-        "pattern": "(?:\\b(?:curl|wget)\\b(?:[^|;&'\"]|(?<!\\|)\\|(?!\\|)&?|'[^']*'|\"[^\"]*\")*(?<!\\|)\\|(?!\\|)&?\\s*(?:(?:sudo|env)\\s+)*(?:(?:ba|z|k|da)?sh\\b|(?:python(?:\\d+(?:\\.\\d+)*)?|node|perl|ruby)\\b(?!\\s+(?:-[Vh]\\b|--version\\b|--help\\b))(?:\\s+-[a-zA-Z0-9]+)*\\s*(?:-(?:\\s|$|[|;&)])|$|[|;&)]))|\\b(?:(?:ba|z|k|da)?sh|source|python(?:\\d+(?:\\.\\d+)*)?|node|perl|ruby)(?:\\s+-[a-zA-Z0-9]+)*\\s*<\\s*<?\\s*\\(\\s*(?:curl|wget)\\b|(?<![\\w/.-])\\.\\s+<\\s*<?\\s*\\(\\s*(?:curl|wget)\\b)",
+        "pattern": "(?:\\b(?:curl|wget)\\b(?:[^|;&'\"]|(?<!\\|)\\|(?!\\|)&?|'[^']*'|\"[^\"]*\")*(?<!\\|)\\|(?!\\|)&?\\s*(?:(?:sudo|env)\\s+)*(?:(?:ba|z|k|da|a|c|tc|fi|mk)?sh\\b|(?:python(?:\\d+(?:\\.\\d+)*)?|node|perl|ruby)\\b(?!\\s+(?:-[Vh]\\b|--version\\b|--help\\b))(?:\\s+-[a-zA-Z0-9]+)*\\s*(?:-(?:\\s|$|[|;&)])|$|[|;&)]))|\\b(?:(?:ba|z|k|da|a|c|tc|fi|mk)?sh|source|python(?:\\d+(?:\\.\\d+)*)?|node|perl|ruby)(?:\\s+-[a-zA-Z0-9]+)*\\s*<\\s*<?\\s*\\(\\s*(?:curl|wget)\\b|(?<![\\w/.-])\\.\\s+<\\s*<?\\s*\\(\\s*(?:curl|wget)\\b)",
         "blocks": "piping or feeding a downloaded script straight into a shell or interpreter, which executes code nobody read",
         "instead": "download to a file, read it, then run it: curl -fsSL URL -o install.sh && less install.sh && bash install.sh"
       },
@@ -77,7 +77,11 @@
       "red_tests": [
         "tests/red/command-guard-recursive-delete.sh",
         "tests/red/command-guard-blanket-stage.sh",
+        "tests/red/command-guard-wide-chmod.sh",
+        "tests/red/command-guard-force-push.sh",
         "tests/red/command-guard-curl-pipe-shell.sh",
+        "tests/red/command-guard-reset-hard.sh",
+        "tests/red/command-guard-clean-force.sh",
         "tests/red/command-guard-shell-write.sh"
       ]
     },
@@ -86,20 +90,24 @@
       "script": "tools/file-lock-guard.sh",
       "red_tests": [
         "tests/red/file-lock-no-token.sh",
-        "tests/red/file-lock-expired-token.sh"
+        "tests/red/file-lock-expired-token.sh",
+        "tests/red/file-lock-other-batch.sh"
       ]
     },
     {
       "id": "claims-guard",
       "script": "tools/claims-guard.sh",
       "red_tests": [
-        "tests/red/claims-collision.sh"
+        "tests/red/claims-collision.sh",
+        "tests/red/claims-takeover.sh"
       ]
     },
     {
       "id": "syntax-guard",
       "script": "tools/syntax-guard.sh",
       "red_tests": [
+        "tests/red/syntax-guard-shell.sh",
+        "tests/red/syntax-guard-python.sh",
         "tests/red/syntax-guard-apostrophe.sh"
       ]
     }

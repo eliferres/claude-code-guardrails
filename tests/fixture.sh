@@ -1,4 +1,4 @@
-# Shared fixtures. Sourced by run-tests.sh and by every red case.
+# Shared fixtures. Sourced by suite.sh, for the numbered cases, and by every red case.
 # Each test builds its own throwaway project, so no test can see another's state.
 
 make_project() {
@@ -25,20 +25,20 @@ make_project() {
       },
       {
         "id": "blanket-git-stage",
-        "pattern": "\\bgit\\s+(?:-C\\s+\\S+\\s+)*add(?=\\s)(?!(?:(?!\\s--(?:\\s|$))[^|;&])*\\s(?:-[a-zA-Z]*n[a-zA-Z]*|--dry-run)(?=\\s|$))\\s+(?:[^|;&]*\\s)?(?:-A|--all|(['\"]?)(?:\\.(?:/\\*?)?|:/\\*?|\\*(?:\\*(?:/\\*)?)?)\\1)(?=\\s|$)",
+        "pattern": "\\bgit\\s+(?:-C\\s+\\S+\\s+)*add(?=\\s)(?!(?:(?!\\s--(?:\\s|$))[^|;&])*\\s(?:-[a-zA-Z]*n[a-zA-Z]*|--dry-run)(?=\\s|$))\\s+(?:[^|;&]*\\s)?(?:-A|--all|(['\"]?)(?:\\.{1,2}(?:/\\.{1,2})*(?:/\\*?)?|:/\\*?|\\*(?:\\*(?:/\\*)?)?)\\1)(?=\\s|$)",
         "blocks": "blanket staging (git add -A / . / :/ / '*'), which sweeps up secrets, local state files and unrelated edits",
         "instead": "stage the files you changed by name: git add src/thing.py tests/test_thing.py"
       },
       {
         "id": "force-push-protected",
-        "pattern": "\\bgit\\s+(-C\\s+\\S+\\s+)*push\\b(?=[^|;&]*(--force(?!-with-lease)|\\s-f(\\s|$)))(?=[^|;&]*\\b(main|master)\\b)",
-        "blocks": "a force-push to a protected branch, which rewrites history other people have already pulled",
+        "pattern": "\\bgit\\s+(-C\\s+\\S+\\s+)*push\\b(?=[^|;&]*\\s--mirror(?=\\s|$)|(?=[^|;&]*\\s(?:--force|--delete|-[fd])(?=\\s|$))[^|;&]*(?:\\s--all(?=\\s|$)|(?<![\\w/.-])(?:refs/heads/)?(?:main|master)(?![\\w/.-])))",
+        "blocks": "a force-push to a protected branch, or its deletion, which rewrites history other people have already pulled",
         "instead": "push a branch and open a pull request, or use --force-with-lease on your own branch"
       },
       {
         "id": "curl-pipe-to-shell",
         "commands": ["curl", "wget"],
-        "pattern": "(?:\\b(?:curl|wget)\\b(?:[^|;&'\"]|(?<!\\|)\\|(?!\\|)&?|'[^']*'|\"[^\"]*\")*(?<!\\|)\\|(?!\\|)&?\\s*(?:(?:sudo|env)\\s+)*(?:(?:ba|z|k|da)?sh\\b|(?:python(?:\\d+(?:\\.\\d+)*)?|node|perl|ruby)\\b(?!\\s+(?:-[Vh]\\b|--version\\b|--help\\b))(?:\\s+-[a-zA-Z0-9]+)*\\s*(?:-(?:\\s|$|[|;&)])|$|[|;&)]))|\\b(?:(?:ba|z|k|da)?sh|source|python(?:\\d+(?:\\.\\d+)*)?|node|perl|ruby)(?:\\s+-[a-zA-Z0-9]+)*\\s*<\\s*<?\\s*\\(\\s*(?:curl|wget)\\b|(?<![\\w/.-])\\.\\s+<\\s*<?\\s*\\(\\s*(?:curl|wget)\\b)",
+        "pattern": "(?:\\b(?:curl|wget)\\b(?:[^|;&'\"]|(?<!\\|)\\|(?!\\|)&?|'[^']*'|\"[^\"]*\")*(?<!\\|)\\|(?!\\|)&?\\s*(?:(?:sudo|env)\\s+)*(?:(?:ba|z|k|da|a|c|tc|fi|mk)?sh\\b|(?:python(?:\\d+(?:\\.\\d+)*)?|node|perl|ruby)\\b(?!\\s+(?:-[Vh]\\b|--version\\b|--help\\b))(?:\\s+-[a-zA-Z0-9]+)*\\s*(?:-(?:\\s|$|[|;&)])|$|[|;&)]))|\\b(?:(?:ba|z|k|da|a|c|tc|fi|mk)?sh|source|python(?:\\d+(?:\\.\\d+)*)?|node|perl|ruby)(?:\\s+-[a-zA-Z0-9]+)*\\s*<\\s*<?\\s*\\(\\s*(?:curl|wget)\\b|(?<![\\w/.-])\\.\\s+<\\s*<?\\s*\\(\\s*(?:curl|wget)\\b)",
         "blocks": "piping or feeding a downloaded script straight into a shell or interpreter, which executes code nobody read",
         "instead": "download to a file, read it, then run it: curl -fsSL URL -o install.sh && less install.sh && bash install.sh"
       }
@@ -66,6 +66,25 @@ make_project() {
 }
 JSON
   printf '%s\n' "$dir"
+}
+
+# For the red cases: a project with the config this kit ships, so a pattern that
+# went loose in guardrails.json turns liveness red. Runs from tests/.
+make_kit_project() {
+  local dir
+  dir="$(make_project)" && cp ../guardrails.json "$dir/" && printf '%s\n' "$dir"
+}
+
+# refused <text> <payload>: the last line of a red case. It passes only when $GUARD
+# refuses the payload, in the project $DIR, and the text is in its reason.
+refused() {
+  local out rc
+  out="$(printf '%s' "$2" | GUARDRAILS_PROJECT_DIR="$DIR" bash "$GUARD" 2>&1)"; rc=$?
+  rm -r "$DIR"
+  [ "$rc" -eq 2 ] || { echo "not refused (exit $rc): $out"; exit 1; }
+  case "$out" in *"$1"*) exit 0 ;; esac
+  echo "the refusal does not say '$1': $out"
+  exit 1
 }
 
 bash_payload() {

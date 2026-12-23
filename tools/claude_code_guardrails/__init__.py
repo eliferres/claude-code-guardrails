@@ -13,7 +13,7 @@ hook wiring in `.claude/settings.json` reads as one script per job:
     claims-takeover  CLI                   take a claim, ledger what it displaced
     liveness         CLI / CI              prove every installed guard still blocks
 
-Guards deny by exiting 2 with the reason on stderr — the PreToolUse contract that
+Guards deny by exiting 2 with the reason on stderr: the PreToolUse contract that
 blocks the tool call and hands the text back to the agent. secret-scan refuses a
 push by exiting 1, as git expects of a pre-push hook. A usage or configuration
 error exits 2. Everything else exits 0.
@@ -21,8 +21,7 @@ error exits 2. Everything else exits 0.
 Zero dependencies: Python 3.9+ standard library only.
 """
 
-__version__ = "1.2.0"
-
 from .cli import main
+from .version import __version__
 
-__all__ = ["main", "__version__"]
+__all__ = ["__version__", "main"]
