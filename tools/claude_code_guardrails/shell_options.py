@@ -15,15 +15,14 @@ _RM_LETTERS = {
     "--recursive": "r",
     "--verbose": "v",
 }
-# rm takes any prefix that names exactly one of its long options.
-_RM_LONG = [
+_RM_LONG = (
     *_RM_LETTERS,
     "--help",
     "--no-preserve-root",
     "--one-file-system",
     "--preserve-root",
     "--version",
-]
+)
 # git's options before the subcommand that take the next word as their value.
 _GIT_VALUES = {
     "--attr-source",
@@ -36,6 +35,30 @@ _GIT_VALUES = {
     "-C",
     "-c",
 }
+_NEEDS_NO_FORCE = re.compile(r"clean\.requireforce=(?:0|false|no|off)", re.IGNORECASE)
+# The long options of the subcommands whose options are respelled.
+_GIT_LONG = {
+    "add": (
+        "--all", "--chmod", "--dry-run", "--edit", "--force", "--ignore-errors",
+        "--ignore-missing", "--ignore-removal", "--intent-to-add", "--interactive", "--no-all",
+        "--no-ignore-removal", "--patch", "--pathspec-file-nul", "--pathspec-from-file",
+        "--refresh", "--renormalize", "--sparse", "--update", "--verbose",
+    ),
+    "clean": ("--dry-run", "--exclude", "--force", "--interactive", "--quiet"),
+    "push": (
+        "--all", "--atomic", "--branches", "--delete", "--dry-run", "--exec", "--follow-tags",
+        "--force", "--force-if-includes", "--force-with-lease", "--ipv4", "--ipv6", "--mirror",
+        "--porcelain", "--progress", "--prune", "--push-option", "--quiet", "--receive-pack",
+        "--recurse-submodules", "--repo", "--set-upstream", "--signed", "--tags", "--thin",
+        "--verbose", "--verify",
+    ),
+    "reset": (
+        "--hard", "--intent-to-add", "--keep", "--merge", "--mixed", "--patch",
+        "--pathspec-file-nul", "--pathspec-from-file", "--quiet", "--recurse-submodules",
+        "--refresh", "--soft",
+    ),
+}  # fmt: skip
+_SAME = {"--branches": "--all", "--no-ignore-removal": "--all"}
 
 
 def rm_arguments(args: list[str]) -> list[str]:
@@ -59,21 +82,42 @@ def rm_arguments(args: list[str]) -> list[str]:
 
 
 def _rm_letter(name: str) -> str:
-    named = [name] if name in _RM_LONG else [each for each in _RM_LONG if each.startswith(name)]
-    return _RM_LETTERS.get(named[0], "") if len(named) == 1 else ""
+    return _RM_LETTERS.get(_full(name, _RM_LONG), "")
+
+
+def _full(option: str, names: tuple[str, ...]) -> str:
+    """A long option by its whole name. rm and git take any beginning that fits only one."""
+    name, equals, value = option.partition("=")
+    fits = [each for each in names if each.startswith(name)] if len(name) > 2 else []
+    known = name if name in fits or len(fits) != 1 else fits[0]
+    return _SAME.get(known, known) + equals + value
 
 
 def git_arguments(args: list[str]) -> list[str]:
-    """git's arguments from the subcommand on, with those of push and add respelled."""
+    """git's arguments from the subcommand on, with the options a rule may name respelled."""
     place = 0
     while place < len(args) and args[place].startswith("-"):
         place += 2 if args[place] in _GIT_VALUES else 1
-    subcommand, rest = args[place : place + 1], args[place + 1 :]
-    if subcommand == ["push"]:
-        return subcommand + _push_arguments(rest)
-    if subcommand in (["add"], ["stage"]):
-        return ["add", *_split_clusters(rest)]
-    return subcommand + rest
+    settings, subcommand, rest = args[:place], args[place : place + 1], args[place + 1 :]
+    name = "add" if subcommand == ["stage"] else "".join(subcommand)
+    if name not in _GIT_LONG:
+        return subcommand + rest
+    end = rest.index("--") if "--" in rest else len(rest)
+    options = [_full(arg, _GIT_LONG[name]) if arg[:2] == "--" else arg for arg in rest[:end]]
+    if name in ("add", "push"):
+        options = [each for arg in options for each in _letters(arg)]
+    if name == "clean" and any(map(_NEEDS_NO_FORCE.fullmatch, settings)):
+        options.insert(0, "-f")
+    rest = options + rest[end:]
+    return [name, *(_push_arguments(rest) if name == "push" else rest)]
+
+
+def _letters(arg: str) -> list[str]:
+    """`-fu` as `-f -u`. What follows an o is its value: `-foci.skip` is `-f -oci.skip`."""
+    if not re.match(r"-[A-Za-z0-9]{2}", arg):
+        return [arg]
+    letters, option, value = arg[1:].partition("o")
+    return [f"-{letter}" for letter in letters] + ([f"-{option}{value}"] if option else [])
 
 
 def _push_arguments(args: list[str]) -> list[str]:
@@ -84,27 +128,24 @@ def _push_arguments(args: list[str]) -> list[str]:
     --force-with-lease stays as it is: it is the safe form.
     """
     options, rest = set(), []
-    for arg in _split_clusters(args):
+    for arg in args:
         if arg in ("-f", "--force") or (arg.startswith("+") and len(arg) > 1):
             options.add("--force")
         elif arg in ("-d", "--delete") or re.match(r":.", arg):
             options.add("--delete")
         else:
-            rest.append(arg)
+            rest.append(_refspec(arg))
             continue
         if arg[0] in "+:":
-            rest.append(arg[1:])
+            rest.append(_refspec(arg[1:]))
     return sorted(options, reverse=True) + rest
 
 
-def _split_clusters(args: list[str]) -> list[str]:
-    """`-fu` as `-f -u`, up to a -- that ends the options."""
-    split: list[str] = []
-    for place, arg in enumerate(args):
-        if arg == "--":
-            return split + args[place:]
-        if re.fullmatch(r"-[A-Za-z]{2,}", arg):
-            split += [f"-{letter}" for letter in arg[1:]]
-        else:
-            split.append(arg)
-    return split
+def _refspec(written: str) -> str:
+    """A refspec with its branch by the full name, or --all for `:` and `refs/heads/*`."""
+    if written.startswith("-"):
+        return written
+    source, colon, target = written.rpartition(":")
+    if re.fullmatch(r"(?:refs/|(?:refs/)?heads/)?\*", target) or (colon and not target):
+        return "--all"
+    return source + colon + re.sub(r"^heads/", "refs/heads/", target)

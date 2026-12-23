@@ -86,6 +86,9 @@ refuses "83 blanket git add spellings are refused" \
   "git add --all" \
   "git add ." \
   "git add ./" \
+  "git add .." \
+  "git add ../../" \
+  "git add --al" \
   "git add -- -n ." \
   "git add -v -- -n ." \
   "git add -- --dry-run ."
@@ -99,6 +102,7 @@ allows "84 specific git add paths and globs pass" \
   "git add :/*.py" \
   "git add :/src/foo.py" \
   "git add src/" \
+  "git add ../src" \
   "git add -p" \
   "git add -u" \
   "git add -- '*.py'" \

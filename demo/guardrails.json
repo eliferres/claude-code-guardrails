@@ -9,13 +9,13 @@
       },
       {
         "id": "blanket-git-stage",
-        "pattern": "\\bgit\\s+(?:-C\\s+\\S+\\s+)*add(?=\\s)(?!(?:(?!\\s--(?:\\s|$))[^|;&])*\\s(?:-[a-zA-Z]*n[a-zA-Z]*|--dry-run)(?=\\s|$))\\s+(?:[^|;&]*\\s)?(?:-A|--all|(['\"]?)(?:\\.(?:/\\*?)?|:/\\*?|\\*(?:\\*(?:/\\*)?)?)\\1)(?=\\s|$)",
+        "pattern": "\\bgit\\s+(?:-C\\s+\\S+\\s+)*add(?=\\s)(?!(?:(?!\\s--(?:\\s|$))[^|;&])*\\s(?:-[a-zA-Z]*n[a-zA-Z]*|--dry-run)(?=\\s|$))\\s+(?:[^|;&]*\\s)?(?:-A|--all|(['\"]?)(?:\\.{1,2}(?:/\\.{1,2})*(?:/\\*?)?|:/\\*?|\\*(?:\\*(?:/\\*)?)?)\\1)(?=\\s|$)",
         "blocks": "blanket staging (git add -A / . / :/ / '*'), which sweeps up secrets, local state files and unrelated edits",
         "instead": "stage the files you changed by name: git add src/thing.py tests/test_thing.py"
       },
       {
         "id": "force-push-protected",
-        "pattern": "\\bgit\\s+(-C\\s+\\S+\\s+)*push\\b(?=[^|;&]*\\s--mirror(?=\\s|$)|(?=[^|;&]*\\s(?:--force|--delete|-[fd])(?=\\s|$))[^|;&]*(?<![\\w/.-])(?:refs/heads/)?(?:main|master)(?![\\w/.-]))",
+        "pattern": "\\bgit\\s+(-C\\s+\\S+\\s+)*push\\b(?=[^|;&]*\\s--mirror(?=\\s|$)|(?=[^|;&]*\\s(?:--force|--delete|-[fd])(?=\\s|$))[^|;&]*(?:\\s--all(?=\\s|$)|(?<![\\w/.-])(?:refs/heads/)?(?:main|master)(?![\\w/.-])))",
         "blocks": "a force-push to a protected branch, or its deletion, which rewrites history other people have already pulled",
         "instead": "push a branch and open a pull request, or use --force-with-lease on your own branch"
       },
