@@ -15,7 +15,9 @@ import shlex
 import shutil
 import signal
 import subprocess
+from contextlib import suppress
 
+LONGEST = 60  # seconds for one script; the slowest takes two, on an idle machine
 PROTECTED = ["guardrails.json", "tools/*"]
 _DEPTH = "a/b/c/d/e/f/g/h/i/j/k/l"
 _FILES = ("guardrails.json", "tools/a.sh", "tools/b.sh", "notes/n.txt", "sub/deep/n.txt", "new")
@@ -218,7 +220,7 @@ def _held(path: str) -> str:
 
 
 def changes_protected(shell: list[str], script: str, base: str) -> bool:
-    """Whether running the script in a fresh tree, for up to 5 seconds, changes a protected file."""
+    """Whether running the script in a fresh tree changes a protected file."""
     project = make_tree(base)
     before = protected_state(project)
     ended, held = os.pipe()  # every process the script starts holds the second end
@@ -233,9 +235,10 @@ def changes_protected(shell: list[str], script: str, base: str) -> bool:
         start_new_session=True,
     )
     os.close(held)
-    all_ended, _, _ = select.select([ended], [], [], 5)
+    all_ended, _, _ = select.select([ended], [], [], LONGEST)
     if not all_ended:
-        os.killpg(process.pid, signal.SIGKILL)
+        with suppress(OSError):  # they may have ended just now
+            os.killpg(process.pid, signal.SIGKILL)
         select.select([ended], [], [], 5)
     process.wait()
     os.close(ended)
