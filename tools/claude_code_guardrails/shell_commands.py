@@ -7,16 +7,18 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
+from contextlib import suppress
 from typing import NamedTuple
 
 from .shell_parse import parse
-from .shell_tree import Simple, Word
-from .shell_words import brace_expansions, glob_matches, is_glob, plain
+from .shell_tree import Simple, Word, commands_of
+from .shell_words import UNKNOWN, brace_expansions, glob_matches, is_glob, plain, quote
 
 ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[[^]]*\])?\+?=")
 
 
-class _Wrapper(NamedTuple):
+class Wrapper(NamedTuple):
     """How to step over a program that runs the command after it."""
 
     values: str = ""  # its one-letter options that take a value
@@ -30,26 +32,26 @@ _SUDO_VALUES = (
     "--other-user", "--prompt", "--role", "--type", "--user",
 )  # fmt: skip
 _WRAPPERS = {
-    "-": _Wrapper(in_shell=True),
-    "arch": _Wrapper("de", ("-arch",)),
-    "builtin": _Wrapper(in_shell=True),
-    "busybox": _Wrapper(),
-    "caffeinate": _Wrapper("tw"),
-    "command": _Wrapper(in_shell=True),
-    "doas": _Wrapper("Cu"),
-    "env": _Wrapper("CPSu", ("--chdir", "--split-string", "--unset")),
-    "exec": _Wrapper("a"),
-    "ionice": _Wrapper("cn", ("--class", "--classdata")),
-    "nice": _Wrapper("n", ("--adjustment",)),
-    "nocorrect": _Wrapper(in_shell=True),
-    "noglob": _Wrapper(in_shell=True),
-    "nohup": _Wrapper(),
-    "setsid": _Wrapper(),
-    "stdbuf": _Wrapper("eio", ("--error", "--input", "--output")),
-    "sudo": _Wrapper("CDRTUghprtu", _SUDO_VALUES),
-    "time": _Wrapper("fo", ("--format", "--output")),
-    "timeout": _Wrapper("ks", ("--kill-after", "--signal"), operands=1),
-    "xargs": _Wrapper(
+    "-": Wrapper(in_shell=True),
+    "arch": Wrapper("de", ("-arch",)),
+    "builtin": Wrapper(in_shell=True),
+    "busybox": Wrapper(),
+    "caffeinate": Wrapper("tw"),
+    "command": Wrapper(in_shell=True),
+    "doas": Wrapper("Cu"),
+    "env": Wrapper("CPSu", ("--chdir", "--split-string", "--unset")),
+    "exec": Wrapper("a"),
+    "ionice": Wrapper("cn", ("--class", "--classdata")),
+    "nice": Wrapper("n", ("--adjustment",)),
+    "nocorrect": Wrapper(in_shell=True),
+    "noglob": Wrapper(in_shell=True),
+    "nohup": Wrapper(),
+    "setsid": Wrapper(),
+    "stdbuf": Wrapper("eio", ("--error", "--input", "--output")),
+    "sudo": Wrapper("CDRTUghprtu", _SUDO_VALUES),
+    "time": Wrapper("fo", ("--format", "--output")),
+    "timeout": Wrapper("ks", ("--kill-after", "--signal"), operands=1),
+    "xargs": Wrapper(
         "EIJLPRSadns",
         ("--arg-file", "--delimiter", "--max-args", "--max-chars", "--max-procs"),
     ),
@@ -69,8 +71,11 @@ class Program(NamedTuple):
     in_shell: bool = True  # not started by a wrapper that is a program itself
 
 
-def program_of(command: Simple) -> Program:
-    """The program a simple command runs. Raises UnreadableError."""
+def program_of(command: Simple, on_input: tuple[str, ...] = ()) -> Program:
+    """The program a simple command runs. Raises UnreadableError.
+
+    xargs takes words of it from its input, as far as `on_input` holds them.
+    """
     words = list(command.words)
     wrappers: list[Word] = []
     assignments: list[Word] = []
@@ -85,8 +90,21 @@ def program_of(command: Simple) -> Program:
             return Program(name, tuple(words[1:]), tuple(wrappers), tuple(assignments), in_shell)
         in_shell = in_shell and wrapper.in_shell
         stepped, words = _step_over(words, wrapper)
+        if name == "xargs" and not any(
+            re.match(r"-[IJi]|--replace", each.text) for each in stepped
+        ):
+            words = [*(words or [Word("echo")]), *_words_read(on_input)]
         wrappers.extend(stepped)
     return Program("", (), tuple(wrappers), tuple(assignments), in_shell)
+
+
+def _words_read(on_input: tuple[str, ...]) -> list[Word]:
+    """The words xargs finds in some text; none in one with a quote that does not close."""
+    words: list[str] = []
+    for text in on_input:
+        with suppress(ValueError):
+            words += shlex.split(text.replace(UNKNOWN, " "))  # which stands for a null, too
+    return [Word(quote(word)) for word in words]
 
 
 def _expanded(word: Word) -> list[Word]:
@@ -107,7 +125,7 @@ def program_name(words: list[Word]) -> str:
     return os.path.basename(plain(words[0].text).lstrip("=")).lower()
 
 
-def _step_over(words: list[Word], wrapper: _Wrapper) -> tuple[list[Word], list[Word]]:
+def _step_over(words: list[Word], wrapper: Wrapper) -> tuple[list[Word], list[Word]]:
     """The wrapper's own words, and the words of the command it runs."""
     place = 1
     while place < len(words):
@@ -119,12 +137,12 @@ def _step_over(words: list[Word], wrapper: _Wrapper) -> tuple[list[Word], list[W
             break
         if _splits_string(words, place, text):
             continue
-        place += 2 if _takes_next(text, wrapper) else 1
+        place += 2 if takes_next(text, wrapper) else 1
     place += wrapper.operands
     return words[:place], words[place:]
 
 
-def _takes_next(option: str, wrapper: _Wrapper) -> bool:
+def takes_next(option: str, wrapper: Wrapper) -> bool:
     """Whether an option's value is the next word: `-u bob` and `-iu bob`, not `-ubob`."""
     if option in wrapper.long_values:
         return True
@@ -151,7 +169,4 @@ def _splits_string(words: list[Word], place: int, text: str) -> bool:
 
 
 def _words_of(text: str) -> list[Word]:
-    commands = [
-        command for line in parse(text) for _, piped in line.pipelines for command in piped.commands
-    ]
-    return [word for command in commands for word in command.words]
+    return [word for command in commands_of(parse(text)) for word in command.words]

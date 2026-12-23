@@ -7,7 +7,7 @@ import re
 from typing import NamedTuple
 
 from .path_rules import temp_folder
-from .shell_tree import Script, Simple, Word
+from .shell_tree import Script, Simple, Word, commands_of
 from .shell_words import UNKNOWN, as_value, glob_matches, is_glob, plain, quote
 
 # $name or ${name}, but not $name:h or $name[1], which zsh reads as a part of the value.
@@ -97,7 +97,7 @@ def _printed(script: Script, shell: Shell) -> str | None:
 
 def _only_command(script: Script) -> str:
     """The words of a script that is one simple command, or nothing."""
-    commands = [each for line in script for _, piped in line.pipelines for each in piped.commands]
+    commands = list(commands_of(script))
     if len(commands) != 1 or not isinstance(commands[0], Simple):
         return ""
     return " ".join(plain(word.text) for word in commands[0].words)

@@ -43,6 +43,11 @@ class Redirect(NamedTuple):
     heredoc: Heredoc | None = None
 
     @property
+    def scripts(self) -> tuple[Script, ...]:
+        """The scripts its target and its heredoc run."""
+        return self.target.scripts + (self.heredoc.scripts if self.heredoc else ())
+
+    @property
     def writes(self) -> bool:
         """Whether it writes a file: `>&2` and `2>&-` only copy or close a handle."""
         if ">" not in self.operator:
@@ -96,21 +101,32 @@ def scripts_of(command: Command) -> Iterator[Script]:
     for word in command.words:
         yield from word.scripts
     for redirect in command.redirects:
-        yield from redirect.target.scripts
-        if redirect.heredoc:
-            yield from redirect.heredoc.scripts
+        yield from redirect.scripts
+
+
+def commands_of(script: Script) -> Iterator[Command]:
+    """The commands of a script, those inside another command left out."""
+    return (
+        command
+        for line in script
+        for _, pipeline in line.pipelines
+        for command in pipeline.commands
+    )
+
+
+def with_inner(command: Command) -> Iterator[Command]:
+    """A command and every command inside it: in its parts, words, redirects and heredocs."""
+    yield command
+    parts = [part for _, part in command.parts] if isinstance(command, Compound) else []
+    for script in (*parts, *scripts_of(command)):
+        for inner in commands_of(script):
+            yield from with_inner(inner)
 
 
 def heredocs_of(script: Script) -> Iterator[tuple[Command, Heredoc]]:
     """Every heredoc in a script with the command that reads it, nested ones included."""
-    for line in script:
-        for _, pipeline in line.pipelines:
-            for command in pipeline.commands:
-                for redirect in command.redirects:
-                    if redirect.heredoc:
-                        yield command, redirect.heredoc
-                if isinstance(command, Compound):
-                    for _, part in command.parts:
-                        yield from heredocs_of(part)
-                for inner in scripts_of(command):
-                    yield from heredocs_of(inner)
+    for command in commands_of(script):
+        for each in with_inner(command):
+            for redirect in each.redirects:
+                if redirect.heredoc:
+                    yield each, redirect.heredoc

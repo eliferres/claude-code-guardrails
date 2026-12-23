@@ -16,12 +16,12 @@ from itertools import chain
 from typing import NamedTuple
 
 from .shell_commands import ASSIGNMENT, Program, program_of
-from .shell_handed import Handed, handed_scripts
+from .shell_handed import MOST_NESTED, Handed, handed_scripts
+from .shell_output import Input, given, piped_on
 from .shell_state import Shell, expand, wildcard_matches
 from .shell_tree import Command, Compound, Pipeline, Redirect, Script, Simple, Word, scripts_of
 from .shell_words import UnreadableError, brace_expansions, glob_matches, is_glob, plain, quote
 
-MOST_NESTED = 3
 MOST_CALLS = 8
 MOST_VALUES = 100
 MOST_SHELLS = 32
@@ -71,8 +71,10 @@ def placed_commands(script: Script, folder: str | None) -> list[Placed]:
 
 class _Walk:
     def __init__(self) -> None:
-        self.placed: dict[int, Placed] = {}
-        self.read: dict[int, tuple[Program, list[Handed]]] = {}
+        # What each command runs and where, by its id and the input it was read with.
+        self.placed: dict[tuple[int, Input], Placed] = {}
+        self.read: dict[tuple[int, Input], tuple[Program, list[Handed]]] = {}
+        self.on_input: Input = ()
         self.bodies: dict[int, Script] = {}  # of the functions, by id
         self.disk_changed = False  # an earlier command may have made a folder
         self.removed: set[str] = set()  # what an earlier rm may have taken away
@@ -108,14 +110,12 @@ class _Walk:
 
     def _pipeline(self, pipeline: Pipeline, shells: Shells) -> _Ways:
         ways = _Ways(shells, shells)
-        before: Command | None = None
+        outer = piped = self.on_input
         for command in pipeline.commands:
-            if isinstance(command, Simple) and id(command) not in self.read:
-                program = program_of(command)
-                handed = handed_scripts(program, command.redirects, before)
-                self.read[id(command)] = (program, handed)
+            self.on_input = given(command) + piped
             ways = self._command(command, shells)
-            before = command
+            piped = piped_on(command, piped) if len(pipeline.commands) > 1 else piped
+        self.on_input = outer
         if len(pipeline.commands) > 1:  # bash runs each in a copy, zsh the last one in the shell
             ways = _Ways(shells | ways.all, shells | ways.all)
         if "coproc" in pipeline.prefixes:
@@ -143,15 +143,20 @@ class _Walk:
         return ways
 
     def _place(self, command: Command, program: Program, shells: Shells, left: Shells) -> None:
-        before = self.placed.get(id(command))
+        key = (id(command), self.on_input)
+        before = self.placed.get(key)
         if before:
             shells, left = shells | before.shells, left | before.left
-        self.placed[id(command)] = Placed(program, command.redirects, shells, left)
+        self.placed[key] = Placed(program, command.redirects, shells, left)
 
     # Simple commands.
 
     def _simple(self, command: Simple, shells: Shells) -> _Ways:
-        program, handed = self.read[id(command)]
+        key = (id(command), self.on_input)
+        if key not in self.read:
+            program = program_of(command, self.on_input)
+            self.read[key] = (program, handed_scripts(program, self.on_input))
+        program, handed = self.read[key]
         ways = self._run(program, handed, shells)
         if command.aliased:  # a shell may leave an alias alone in the script that defines it
             ways = _Ways(ways.done | shells, ways.failed | shells)
@@ -175,7 +180,7 @@ class _Walk:
 
     def _start(self, program: Program, handed: list[Handed], shells: Shells) -> _Ways:
         builtin = _BUILTINS.get(program.name) if program.in_shell else None
-        if builtin:
+        if builtin and not handed:
             ways = builtin(self, program, shells)
             if all(word.text != "command" for word in program.wrappers):
                 return ways
@@ -192,9 +197,12 @@ class _Walk:
         self.nested += 1
         if handed and self.nested > MOST_NESTED:
             raise UnreadableError(f"a script handed on more than {MOST_NESTED} times")
+        on_input = self.on_input
         for each in handed:
+            self.on_input = () if each.was_input else on_input
             after = _Ways(shells) if each.remote else self.script(each.script, shells)
             ways = after if each.here else ways
+        self.on_input = on_input
         self.nested -= 1
         if program.name == "eval" and any("$" in word.text for word in program.args):
             return _Ways(frozenset(shell.lost() for shell in ways.all))

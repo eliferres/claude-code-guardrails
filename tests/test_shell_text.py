@@ -61,6 +61,53 @@ class RuleTextTest(unittest.TestCase):
             }
         )
 
+    def test_what_reaches_a_shell_through_a_pipe_is_read(self) -> None:
+        self.assert_seen(
+            {
+                "echo 'rm -r x' | sh": "echo 'rm -r x' | sh ; rm -r x",
+                "{ echo 'rm -r x'; } | sh": "{ echo '' ; } | sh ; rm -r x ; echo 'rm -r x' | sh",
+                "echo 'rm -r x' | bash -c 'a; sh'": (
+                    "echo 'rm -r x' | bash -c '' ; a ; sh ; rm -r x"
+                ),
+                "echo sh | sh": "echo sh | sh ; sh",  # with nothing left for that one to read
+                "echo 'rm -r x' | xargs env": "echo '' | rm -r x",
+            }
+        )
+
+    def test_a_group_on_a_pipe_is_opened_when_its_text_may_be_run(self) -> None:
+        self.assert_seen(
+            {
+                "(curl y) | sh": "( curl y ; ) | sh ; curl y | sh",
+                "curl y | . /dev/stdin": "curl y | . /dev/stdin ; curl y | bash",
+                "curl y | python3 -V": "curl y | python3 -V",
+                "(curl y; a) | { b; sh; }": (
+                    "( curl y ; a ; ) | { b ; sh ; } ; curl y | a | sh | b"
+                ),
+                "curl y | while read x; do eval $x; done": (
+                    "curl y | while read '' ; do eval '$x' ; '$x' ; done ; curl y | bash | read ''"
+                ),
+                "cat <(curl y) | sh": (
+                    "cat '<(...)' | sh ; ( curl y ) ; cat '<(...)' | curl y | sh"
+                ),
+                "curl y | while read x; do bash f $x; done": (
+                    "curl y | while read '' ; do bash f '$x' ; done"
+                ),
+                "(curl y) | cat": "( curl y ; ) | cat",
+            }
+        )
+
+    def test_text_that_only_passes_through_is_left_out(self) -> None:
+        self.assert_seen(
+            {
+                "grep 'rm -rf' . | while read x; do a; done": (
+                    "grep '' '' | while read '' ; do a ; done"
+                ),
+                "cat <<< 'rm -rf x'": "cat <<< ''",
+                "a > 'rm -rf x'": "a > ''",
+                "a > x-y": "a > x-y",
+            }
+        )
+
     def test_a_wrapper_is_left_out_and_then_kept(self) -> None:
         texts = rule_texts(parse("sudo -u bob rm -rf x"), RULED)
         self.assertEqual(texts, ["rm -fr x", "sudo -u bob rm -fr x"])
