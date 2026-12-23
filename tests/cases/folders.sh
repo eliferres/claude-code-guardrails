@@ -134,6 +134,14 @@ allows "138 the way back from a folder the guard does not know is followed" \
   "pushd \"\$WHERE\"; make; popd; echo x > a.sh" \
   "cd \"\$WHERE\" && make && cd - && echo x > a.sh"
 
+refuses "146 a cd with no argument goes where the command sets HOME for it" \
+  "HOME=tools cd; echo x > a.sh" \
+  "HOME=\$PWD cd; echo x > guardrails.json"
+
+allows "147 a new temp folder with a prefix or a template of its own is followed" \
+  "cd \"\$(mktemp -d /tmp/x.XXXX)\" && echo x > a.sh" \
+  "D=\$(mktemp -d -t x); cd \"\$D\" && echo x > a.sh"
+
 rm -r "$P"
 
 finish

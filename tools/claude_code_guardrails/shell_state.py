@@ -18,6 +18,8 @@ _BY_NAME = re.compile(
 )
 # A group or a qualifier of a glob: zsh's (a|b) and *(.), bash's @(a|b).
 _GLOB_GROUP = re.compile(r"(?<![$<>=])[@+!?*]?\(([0-9]+)\)")
+# With no more than a prefix the folder is made in the temp folder, or else where a template says.
+_NEW_FOLDER = re.compile(r"mktemp (?:-d|-dt [^/ ]+|-d -t [^/ ]+|-d (?P<parent>/\S*/)[^/ ]+)")
 _FROM_ENVIRONMENT = ("HOME", "TMPDIR")
 _FOLDERS = ("PWD", "OLDPWD")
 
@@ -134,17 +136,24 @@ def _printed(script: Script, shell: Shell) -> str | None:
         return None
     texts = [expand(word, shell) for word in commands[0].words]
     words = [plain(text) for text in texts if text is not None]
-    command = " ".join(words)
-    if command == "mktemp -d":
-        return quote(os.path.join(temp_folder(), UNKNOWN))
+    if len(words) < len(texts):
+        return None
+    if words[:1] not in (["echo"], ["print"], ["printf"]):
+        return _printed_folder(" ".join(words), shell)
+    text = said(words[0], words[1:]).rstrip("\n")
+    return as_value(quote(text)) if "\n" not in text else None
+
+
+def _printed_folder(command: str, shell: Shell) -> str | None:
+    """The folder a command prints, as text for a word."""
+    made = _NEW_FOLDER.fullmatch(command)
+    if made:
+        return quote(os.path.join(made["parent"] or temp_folder(), UNKNOWN))
     if shell.folder is not None and command == "pwd":
         return quote(shell.folder)
     if shell.folder is not None and command == "git rev-parse --show-toplevel":
         return _repository(shell.folder)
-    if len(words) < len(texts) or words[:1] not in (["echo"], ["print"], ["printf"]):
-        return None
-    text = said(words[0], words[1:]).rstrip("\n")
-    return as_value(quote(text)) if "\n" not in text else None
+    return None
 
 
 def _repository(folder: str) -> str | None:

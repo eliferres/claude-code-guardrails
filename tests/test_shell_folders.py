@@ -61,6 +61,8 @@ class MoveTest(FolderCase):
                 "cd sub; pushd deep; PWD=/; popd; here": "sub",
                 "cd; here": "../home",
                 "cd ~; here": "../home",
+                "HOME=sub cd; here": "sub",
+                "HOME=sub cd tools; cd; here": "../home",
                 "cd sub >/dev/null; here": "sub",
                 "cd /; here": os.path.relpath("/", self.project),
             }

@@ -73,8 +73,19 @@ class ExpansionTest(ProjectCase):
         top = "$(git rev-parse --show-toplevel)/x"
         self.assertEqual(self.expansion(top, "cd sub/deep"), f"{self.project}/x")
 
-    def test_a_folder_mktemp_makes_lies_in_the_temp_folder(self) -> None:
-        self.assertIn(str(self.base / "temp"), self.expansion("$(mktemp -d)") or "")
+    def test_a_folder_mktemp_makes_lies_in_the_temp_folder_or_where_its_template_says(self) -> None:
+        for text, parent in {
+            "$(mktemp -d)": self.base / "temp",
+            "$(mktemp -d -t x)": self.base / "temp",
+            "$(mktemp -dt x)": self.base / "temp",
+            "$(mktemp -d ${TMPDIR:-/tmp}/x.XXXX)": self.base / "temp",
+            "$(mktemp -d /a/b/x.XXXX)": "/a/b",
+        }.items():
+            with self.subTest(text):
+                self.assertEqual(os.path.dirname(self.expansion(text) or ""), str(parent))
+        for text in ("$(mktemp -d $V)", "$(mktemp -d x.XXXX)", "$(mktemp /tmp/x.XXXX)"):
+            with self.subTest(text):
+                self.assertIsNone(self.expansion(text))
 
     def test_a_home_the_shell_would_split_is_unknown(self) -> None:
         os.environ["HOME"] = "/a b"

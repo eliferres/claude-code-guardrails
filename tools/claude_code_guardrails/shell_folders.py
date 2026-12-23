@@ -289,9 +289,10 @@ class _Walk:
         operands, resolves = _cd_arguments(program)
         done, failed = set(), set()
         for shell in shells:
-            texts = {expand(operands[0], shell) if operands else shell.value("HOME")}
+            (given,) = self._assigned(program.assignments, frozenset([shell]))  # HOME=x cd
+            texts = {expand(operands[0], shell) if operands else given.value("HOME")}
             if texts == {"-"}:  # which zsh keeps in mind, and bash looks up in $OLDPWD
-                texts = {shell.previous and quote(shell.previous), shell.value("OLDPWD")}
+                texts = {shell.previous and quote(shell.previous), given.value("OLDPWD")}
             for text in texts if len(operands) < 2 else {None}:
                 folder = self._destination(program, text, shell)
                 if folder is None:
