@@ -57,7 +57,8 @@ _GENERIC_SECRET = re.compile(
 _DOTTED_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
 
 _LOG = (
-    "log", "-p", "-U0", "--cc", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv",
+    "log", "-p", "-U0", "--cc", "--text", "--no-renames", "--no-color", "--no-ext-diff",
+    "--no-textconv",
     "--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=ACMRT", "--format=commit %H",
 )  # fmt: skip
 _NO_COMMIT = re.compile(r"0+")
@@ -138,7 +139,8 @@ def _added_in(diff: Iterable[bytes]) -> Iterator[Added]:
         elif line.startswith(b"@@"):
             parents, in_header = len(line) - len(line.lstrip(b"@")) - 1, False
         elif path and line[:parents] == b"+" * parents:
-            for text in re.split(r"[\r\n]", line[parents:].decode("utf-8", "replace")):
+            added = line[parents:].replace(b"\0", b"")  # which UTF-16 has between its letters
+            for text in re.split(r"[\r\n]", added.decode("utf-8", "replace")):
                 yield Added(commit, path, text)
 
 

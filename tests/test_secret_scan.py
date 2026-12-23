@@ -96,6 +96,21 @@ class PushTest(ScanCase):
         self.assertIn(found, ran.err)
         self.assertNotIn(KEY, ran.err)
 
+    def test_a_file_git_takes_for_binary_is_read_too(self) -> None:
+        self.start = self.commit(".gitattributes", "*.min binary\n*.lock -diff\n")
+        key = f"KEY = '{KEY}'\n"
+        for name, data in {
+            "utf-16": key.encode("utf-16"),
+            "null": b"\0\n" + key.encode(),
+            "listed.min": key.encode(),
+            "listed.lock": key.encode(),
+        }.items():
+            with self.subTest(name):
+                (self.project / name).write_bytes(data)
+                self.git("add", "--", name)
+                self.git("commit", "-q", "-m", "x")
+                self.assertIn(f"  {name}  (aws-access-key, ", self.push(self.start).err)
+
     def test_only_what_the_remote_does_not_have_is_read(self) -> None:
         tip = self.commit("b", KEY)
         self.commit("c", "clean\n")
