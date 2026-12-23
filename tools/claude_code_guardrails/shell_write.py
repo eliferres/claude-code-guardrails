@@ -220,7 +220,9 @@ def _copies(name: str, args: list[str | None]) -> Iterator[_Target]:
         return
     yield _Target(folder)
     for source in operands:
-        copy = os.path.basename(source.rstrip("/")) if source else UNKNOWN
+        copy = os.path.basename(source.rstrip("/")) if source else ""
+        if copy in ("", ".", ".."):  # x/. is everything x holds
+            copy = UNKNOWN
         yield _Target(os.path.join(folder, copy))
 
 

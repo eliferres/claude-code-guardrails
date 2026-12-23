@@ -211,6 +211,18 @@ refuses "152 cp -S and install -S are read as either system reads them" \
   "cp -S .bak notes/scratch.md guardrails.json" \
   "install -S notes/scratch.md guardrails.json"
 
+# `cp -R folder/. rules` copies what the folder holds, under names the guard cannot see.
+# The config protects rules/*.md only, so this case protects the whole folder.
+python3 - "$P/guardrails.json" <<'PY'
+import json, sys
+config = json.load(open(sys.argv[1]))
+config["file_lock"]["protected"].append("rules/*")
+json.dump(config, open(sys.argv[1], "w"), indent=2)
+PY
+refuses "153 what a folder holds is not copied into one that is protected as a whole" \
+  "cp -R notes/. rules" \
+  "cd notes && cp -R . ../rules/"
+
 rm -r "$P"
 
 finish

@@ -77,6 +77,10 @@ class TargetTest(WriteCase):
         )  # fmt: skip
         self.assert_passes("cp -S .b tools/a.sh notes", "install -S .b tools/a.sh notes")
 
+    def test_what_a_folder_holds_goes_in_under_names_that_are_not_known(self) -> None:
+        self.assert_hits("cp -R x/. tools", "cp -R . tools/", "rsync -a x/ tools", "cp -R / tools")
+        self.assert_passes("cp -R tools/. notes", "cp -R x/. notes", "rsync -a tools/ notes")
+
     def test_moves_and_deletes(self) -> None:
         for text, removes in {
             "mv x tools/a.sh": False, "mv tools/a.sh x": True, "mv -t notes tools/a.sh": True,
