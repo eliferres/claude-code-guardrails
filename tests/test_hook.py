@@ -74,14 +74,7 @@ class RunTest(ProjectCase):
         return [number.to_bytes(4, "big") for number in range(16)]
 
     def test_a_config_that_cannot_be_read_lets_the_call_through_with_one_warning(self) -> None:
-        for text, reason in {
-            "{": "Expecting",
-            "[]": "JSON object",
-            '{"file_lock": 1}': "object",
-            '{"file_lock": []}': "object",
-            '{"file_lock": null}': "object",
-            '{"file_lock": {"protected": null}}': "list of strings",
-        }.items():
+        for text, reason in {"{": "Expecting", "[]": "JSON object"}.items():
             with self.subTest(text):
                 self.write("guardrails.json", text)
                 ran = self.hook("file-lock", "Write", file_path="guardrails.json")

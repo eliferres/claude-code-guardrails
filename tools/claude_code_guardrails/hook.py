@@ -110,11 +110,10 @@ def read_call(payload: bytes) -> Call:
 
 
 def _sampled(config: Config | None) -> bool:
-    try:
-        section = (config or load_config()).section("decision_log")
-        every = section.number("sample_allow_every", SAMPLE_ALLOW_EVERY)
-    except ConfigError:
-        every = SAMPLE_ALLOW_EVERY
+    """Whether this allowed call is one of those the log keeps."""
+    every = SAMPLE_ALLOW_EVERY
+    if config:
+        every = config.section("decision_log").number("sample_allow_every", every)
     return every > 0 and int.from_bytes(os.urandom(4), "big") % every == 0
 
 

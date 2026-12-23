@@ -32,6 +32,25 @@ class LockTest(ProjectCase):
         self.assertIn(f'lock-approve "<batch label>" "{self.project}/rules/team.md"', said)
         self.assertIn("expires after 30 minutes", said)
 
+    def test_a_wrong_setting_costs_one_warning_and_nothing_else(self) -> None:
+        one = "guardrails.json"
+        for settings, code, warning in (
+            ({"protected": one}, 2, ""),
+            ({"protected": [one, 5]}, 2, "protected must be a list of strings; ignoring every"),
+            ({"protected": None}, 0, "file_lock.protected must be a list of strings; ignoring"),
+            ([one], 0, "file_lock must be an object; ignoring it"),
+            (
+                {"protected": [one], "token_ttl_seconds": "60"},
+                2,
+                "file_lock.token_ttl_seconds must be a number; using 1800",
+            ),
+        ):
+            with self.subTest(settings):
+                self.configure({"file_lock": settings, "decision_log": {"sample_allow_every": 0}})
+                ran = self.attempt(one)
+                self.assertEqual((ran.code, ran.err.count("warning")), (code, bool(warning)))
+                self.assertIn(warning, ran.err)
+
     def test_a_token_opens_the_files_it_names(self) -> None:
         minted = self.job("lock-approve", "rules refresh", str(self.project / "rules/team.md"))
         self.assertIn('minted for batch "rules refresh" (30 minutes)', minted.out)

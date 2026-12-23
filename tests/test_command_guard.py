@@ -56,6 +56,27 @@ class ShippedRulesTest(CommandGuardCase):
         self.assertIn("  instead: ", said)
         self.assertIn(str(self.project / "guardrails.json"), said)
 
+    def test_a_wrong_setting_switches_no_rule_off(self) -> None:
+        delete, *others = SHIPPED["command_guard"]["rules"]
+        rules = [{**delete, "commands": 5, "allow_in_temp": "yes"}, *others]
+        allowed = {"rule": delete["id"], "command": "rm -rf build"}
+        self.configure(
+            {
+                "command_guard": {"rules": rules, "allowlist": allowed},
+                "file_lock": {"protected": ["guardrails.json", None]},
+            }
+        )
+        for command, code in {
+            "rm -rf ~/x": 2,
+            "rm -rf build": 0,
+            "git reset --hard": 2,
+            "echo x > guardrails.json": 2,
+        }.items():
+            with self.subTest(command):
+                ran = self.hook("command-guard", "Bash", command=command)
+                self.assertEqual(ran.code, code)
+                self.assertIn("rules[0].allow_in_temp must be true or false; using", ran.err)
+
     def test_a_long_command_is_cut_short(self) -> None:
         said = self.hook("command-guard", "Bash", command="rm -rf ~/x " + "y" * 5000).err
         self.assertIn("y…\n", said)

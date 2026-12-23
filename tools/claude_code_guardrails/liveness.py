@@ -61,13 +61,14 @@ def liveness(argv: list[str]) -> int:
 
 
 def _manifest(path: str) -> list[Entry]:
+    """The guards the config lists. Raises ConfigError: a list with a mistake proves nothing."""
     return [
         Entry(
             str(each.get("id", "?")),
             str(each.get("script", "")),
-            tuple(Section("guards", each).strings("red_tests")),
+            tuple(Section("guards", each, strict=True).strings("red_tests")),
         )
-        for each in load_config(path).entries("guards")
+        for each in load_config(path, strict=True).entries("guards")
     ]
 
 

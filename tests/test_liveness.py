@@ -89,7 +89,7 @@ class LivenessTest(ProjectCase):
         )
 
     def test_a_manifest_that_cannot_be_read_says_why(self) -> None:
-        wrong_kind = json.dumps({"guards": [{"red_tests": "tests/red/a.sh"}]})
+        wrong_kind = json.dumps({"guards": [{"red_tests": ["tests/red/a.sh", 5]}]})
         for text, reason in (("{", "Expecting"), (wrong_kind, "guards.red_tests must be a list")):
             self.write("guardrails.json", text)
             ran = self.job("liveness")

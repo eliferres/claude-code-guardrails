@@ -270,5 +270,23 @@ if [ "$RC" -eq 0 ] && [ "$RC2" -eq 2 ] && has "rules[1].pattern" "$OUT" && has "
 else bad "127 a typo in one rule costs that rule only" "exit $RC/$RC2: $OUT"; fi
 rm -r "$P"
 
+# Nor may a setting of the wrong kind: a list of one without its brackets, a number in quotes.
+P="$(make_project)"
+python3 - "$P/guardrails.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+config = json.load(open(path))
+config["command_guard"]["allowlist"] = config["command_guard"]["allowlist"][0]
+config["file_lock"]["token_ttl_seconds"] = "1800"
+json.dump(config, open(path, "w"), indent=2)
+PY
+bash_payload "rm -rf ~/proj" | GUARDRAILS_PROJECT_DIR="$P" bash "$CMD_GUARD" >/dev/null 2>&1; RC=$?
+OUT="$(write_payload "$P/guardrails.json" | GUARDRAILS_PROJECT_DIR="$P" bash "$LOCK_GUARD" 2>&1)"; RC2=$?
+if [ "$RC" -eq 2 ] && [ "$RC2" -eq 2 ] \
+   && has "file_lock.token_ttl_seconds must be a number; using 1800" "$OUT"; then
+  ok "143 a setting of the wrong kind costs that setting, and the guards still refuse"
+else bad "143 a setting of the wrong kind switches no guard off" "exit $RC/$RC2: $OUT"; fi
+rm -r "$P"
+
 
 finish
