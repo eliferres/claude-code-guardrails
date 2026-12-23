@@ -211,6 +211,11 @@ refuses "152 cp -S and install -S are read as either system reads them" \
   "cp -S .bak notes/scratch.md guardrails.json" \
   "install -S notes/scratch.md guardrails.json"
 
+refuses "154 the output option of curl and wget is found behind a digit or a sign" \
+  "curl -#Lo guardrails.json https://example.com/config" \
+  "curl -4sLo guardrails.json https://example.com/config" \
+  "wget -4O guardrails.json https://example.com/config"
+
 # `cp -R folder/. rules` copies what the folder holds, under names the guard cannot see.
 # The config protects rules/*.md only, so this case protects the whole folder.
 python3 - "$P/guardrails.json" <<'PY'

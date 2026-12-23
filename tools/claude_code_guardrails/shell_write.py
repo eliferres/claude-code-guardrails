@@ -190,7 +190,9 @@ def _has_option(pattern: str, args: list[str | None]) -> bool:
 def _output_option(name: str, args: list[str | None]) -> Iterator[_Target]:
     letter, long = _OUTPUT_OPTIONS[name]
     for place, arg in enumerate(args):
-        match = re.fullmatch(rf"-[A-Za-z]*?{letter}(.*)|{long}(?:=(.*))?", arg or "", re.DOTALL)
+        match = re.fullmatch(
+            rf"-[A-Za-z0-9#:]*?{letter}(.*)|{long}(?:=(.*))?", arg or "", re.DOTALL
+        )
         if match:
             following = args[place + 1] if place + 1 < len(args) else None
             text = match.group(1) or match.group(2) or following

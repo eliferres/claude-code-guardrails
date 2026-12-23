@@ -110,6 +110,7 @@ class TargetTest(WriteCase):
             "curl -o tools/a.sh u", "curl -sotools/a.sh u", "curl --output tools/a.sh u",
             "curl --output=tools/a.sh u", "sort x -o tools/a.sh", "wget -qO tools/a.sh u",
             "wget --output-document=tools/a.sh u", "dd if=x of=tools/a.sh",
+            "curl -#Lo tools/a.sh u", "curl -4sLo tools/a.sh u", "wget -4O tools/a.sh u",
         )  # fmt: skip
         self.assert_passes(
             "curl tools/a.sh", "curl u -o", "wget -O- u", "dd if=tools/a.sh", "dd of"
