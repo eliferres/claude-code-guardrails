@@ -223,7 +223,25 @@ OUT="$(write_file hook.sh "$(cat "$P/data.sh")")"; RC=$?
 if [ "$RC" -eq 0 ]; then
   ok "118 a heredoc that a Python script reads as data is not parsed as Python"
 else bad "118 data for a Python script is not Python" "exit $RC: $OUT"; fi
+
+OUT="$(write_file hook.sh "python3 -c 'print(1)  # done'")"; RC=$?
+if [ "$RC" -eq 0 ]; then
+  ok "141 a python3 -c body that ends in a comment is accepted"
+else bad "141 a comment may end a python3 -c body" "exit $RC: $OUT"; fi
 rm -r "$P"
 
+P="$(make_project)"
+SHARED="$P/notes/scratch.md"
+claim session-alpha >/dev/null
+for _ in 1 2; do
+  GUARDRAILS_PROJECT_DIR="$P" GUARDRAILS_SESSION_ID=session-beta \
+    bash "$ROOT/tools/claims-takeover.sh" "$SHARED" "release is blocked on this file" >/dev/null
+done
+OUT="$(claim session-alpha)"; RC=$?
+OUT2="$(claim session-beta)"; RC2=$?
+if [ "$RC" -eq 2 ] && has "took over" "$OUT" && [ "$RC2" -eq 0 ]; then
+  ok "142 a takeover made twice still keeps the displaced session out, not the winner"
+else bad "142 a second takeover changes nothing" "exit $RC/$RC2: $OUT $OUT2"; fi
+rm -r "$P"
 
 finish

@@ -66,6 +66,9 @@ refuses "99 a zsh modifier on a variable counts as unknown" \
 allows "100 a temp path held in a variable the line sets passes" \
   "SCRATCH=/tmp/guardrails-scratch; rm -rf \"\$SCRATCH\""
 
+refuses "139 an assigned \$PWD is not taken for the folder the shell is in" \
+  "cd /tmp; PWD=~; rm -rf \$PWD/x"
+
 rm -r "$P"
 
 finish

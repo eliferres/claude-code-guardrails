@@ -121,6 +121,19 @@ OUT="$(push)"; RC=$?
 if [ "$RC" -eq 1 ] && has "a.txt" "$OUT"; then
   ok "120 a key that a merge commit itself adds is found"
 else bad "120 a merge's own lines are scanned" "exit $RC: $OUT"; fi
+
+# git shows no lines of a file it takes for binary, and shows the replacement of a
+# commit that has one. The push sends the file and the commit as they are.
+gitq reset -q --hard HEAD~1
+printf 'KEY = "%s"\n\0' "$AWS_KEY" > "$G/work/dump.sql"; commit dump.sql "add a dump"
+OUT="$(push)"; RC=$?
+gitq reset -q --hard HEAD~1
+printf 'KEY = "%s"\n' "$AWS_KEY" > "$G/work/b.txt"; commit b.txt "add a key"
+gitq replace HEAD HEAD~1
+OUT2="$(push)"; RC2=$?
+if [ "$RC" -eq 1 ] && has "dump.sql" "$OUT" && [ "$RC2" -eq 1 ] && has "b.txt" "$OUT2"; then
+  ok "140 a key is found in a file git takes for binary, and in a commit git replace hides"
+else bad "140 binary files and replaced commits are scanned" "exit $RC/$RC2: $OUT $OUT2"; fi
 rm -r "$G"
 
 finish

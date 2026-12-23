@@ -178,6 +178,19 @@ refuses "123 a copy into a folder, or of a file, that a wildcard names is checke
   "cp notes/te* rules" \
   "for d in */; do cp notes/team-rules.md \"\$d\"; done"
 
+# zsh ends a wildcard with a qualifier, *(.), and takes (a|b) for either name.
+refuses "133 a protected name put together from parts is read" \
+  "F=guardrails; F+=.json; echo x > \$F" \
+  "F=\$(echo guardrails.json); echo x > \$F" \
+  "echo x > \${F:-guardrails.json}" \
+  "for f in {1..2000} guardrails.json; do echo x > \$f; done" \
+  "echo x > guardrails*(.)" \
+  "rm guardrails.(json|txt)"
+
+refuses "134 an option's value after the files is not the file a copy writes" \
+  "rsync x guardrails.json --exclude b" \
+  "install x guardrails.json -m 644"
+
 rm -r "$P"
 
 finish

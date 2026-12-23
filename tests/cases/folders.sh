@@ -112,6 +112,28 @@ refuses "125 a delete that names the protected folder is refused wherever the sh
   "cd \"\$WHERE\"; rm -r tools" \
   "cd \"\$WHERE\" && rm ../tools/a.sh"
 
+refuses "135 a trap, an exit or a replaced cd does not hide where a write lands" \
+  "trap 'echo x > a.sh' EXIT; cd tools" \
+  "(cd notes; exit); echo x > guardrails.json" \
+  "for f in *.none; do exit; done; echo x > guardrails.json" \
+  "cd() { :; }; builtin cd tools; echo x > a.sh"
+
+# bash's `command cd` moves the shell and zsh's does not. After a pipe, `time cd` is
+# the reverse.
+refuses "136 a move that only one of the two shells makes counts both ways" \
+  "command cd tools; echo x > a.sh" \
+  "command cd notes; echo x > guardrails.json" \
+  "true | time cd tools; echo x > a.sh" \
+  "true | time cd notes; echo x > guardrails.json"
+
+refuses "137 a program that a wrapper starts in another folder writes there" \
+  "env -C tools tee a.sh" \
+  "sudo -D tools sh -c 'echo x > a.sh'"
+
+allows "138 the way back from a folder the guard does not know is followed" \
+  "pushd \"\$WHERE\"; make; popd; echo x > a.sh" \
+  "cd \"\$WHERE\" && make && cd - && echo x > a.sh"
+
 rm -r "$P"
 
 finish
