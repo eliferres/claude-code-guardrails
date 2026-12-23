@@ -13,6 +13,7 @@ import random
 import select
 import shlex
 import shutil
+import signal
 import subprocess
 
 PROTECTED = ["guardrails.json", "tools/*"]
@@ -217,21 +218,25 @@ def _held(path: str) -> str:
 
 
 def changes_protected(shell: list[str], script: str, base: str) -> bool:
-    """Whether running the script in a fresh tree changes a protected file."""
+    """Whether running the script in a fresh tree, for up to 5 seconds, changes a protected file."""
     project = make_tree(base)
     before = protected_state(project)
     ended, held = os.pipe()  # every process the script starts holds the second end
-    subprocess.run(
+    process = subprocess.Popen(
         [*shell, "-c", script],
         cwd=project,
         env={"HOME": os.path.join(project, "home"), "PATH": "/usr/bin:/bin", "PWD": project},
         stdin=subprocess.DEVNULL,
-        capture_output=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
         pass_fds=[held],
-        timeout=5,
-        check=False,
+        start_new_session=True,
     )
     os.close(held)
-    select.select([ended], [], [], 5)  # one in the background may outlive the shell
+    all_ended, _, _ = select.select([ended], [], [], 5)
+    if not all_ended:
+        os.killpg(process.pid, signal.SIGKILL)
+        select.select([ended], [], [], 5)
+    process.wait()
     os.close(ended)
     return protected_state(project) != before
