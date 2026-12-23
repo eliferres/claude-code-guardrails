@@ -1,109 +1,118 @@
-"""The protected-file lock and the command that mints its approval token."""
+"""The protected-file lock, and the command that mints its approval token."""
 
-import json
+from __future__ import annotations
+
 import os
-import sys
 import time
-from typing import List, Optional, Tuple
+from typing import NamedTuple
 
-from .config import cli_config, config_path, die, guard_config, invocation, project_dir, state_dir, target_path
-from .decisions import deny, hook_input
+from .config import Config, config_path, die, invocation, load_config_or_die, project_dir
+from .hook import Call, Refusal
 from .path_rules import matched_pattern
+from .state import append_row, replace_file, state_file
+
+TOKEN_TTL_SECONDS = 1800
 
 
-def token_file() -> str:
-    return os.path.join(state_dir(), "lock-approval.token")
+class Token(NamedTuple):
+    """An approval: the files it covers, for one batch of work, until it expires."""
+
+    batch: str
+    expires: int
+    files: tuple[str, ...]
+
+    def covers(self, path: str) -> bool:
+        """Whether it names the file, or a folder that holds it."""
+        real = os.path.realpath(path)
+        return any(
+            real == each or (each.endswith("/") and real.startswith(each)) for each in self.files
+        )
 
 
-def read_token(path: str) -> Optional[Tuple[str, int, List[str]]]:
-    """-> (batch, expires_epoch, [covered paths]) or None. A token with no file list
-    covers nothing: an unscoped token is the hole this lock exists to close."""
+def _token_file() -> str:
+    return state_file("lock-approval.token")
+
+
+def read_token() -> Token | None:
+    """The token on file, or None when there is none or it does not read as one."""
     try:
-        with open(path) as handle:
-            lines = handle.read().splitlines()
-    except OSError:
+        with open(_token_file(), encoding="utf-8") as handle:
+            head, marker, files = handle.read().partition("\nfiles:\n")
+        fields = dict(line.split(": ", 1) for line in head.splitlines())
+        expires = int(fields["expires"])
+    except (OSError, ValueError, KeyError):
         return None
-    batch, expires, covered, in_files = "", 0, [], False
-    for line in lines:
-        if in_files:
-            if line.strip():
-                covered.append(line.strip())
-        elif line.startswith("batch: "):
-            batch = line[7:]
-        elif line.startswith("expires: "):
-            expires = int(line[9:] or 0)
-        elif line.strip() == "files:":
-            in_files = True
-    return (batch, expires, covered)
+    listed = files.splitlines() if marker else []
+    return Token(fields.get("batch", ""), expires, tuple(each for each in listed if each))
 
 
-def token_covers(path: str, covered: List[str]) -> bool:
-    for entry in covered:
-        if entry.endswith("/") and path.startswith(entry):
-            return True
-        if entry == path:
-            return True
-    return False
-
-
-def mint_hint(path: str) -> str:
-    return '%s "<batch label>" "%s"' % (invocation("lock-approve"), path)
-
-
-def file_lock() -> None:
-    path = target_path(hook_input())
-    if not path:
-        sys.exit(0)
-    config = guard_config("file_lock")
-    pattern = matched_pattern(path, config.get("protected") or [], project_dir())
-    if not pattern:
-        sys.exit(0)
-
-    minutes = int(config.get("token_ttl_seconds", 1800)) // 60
-    head = ("BLOCKED by file-lock-guard: %s is protected (it matches `%s` in %s).\n"
-            % (path, pattern, config_path()))
-    token = read_token(token_file())
+def guard(call: Call, config: Config) -> Refusal | None:
+    """Refuses a write to a protected file that no live token names."""
+    section = config.section("file_lock")
+    pattern = (
+        matched_pattern(call.path, section.strings("protected"), project_dir())
+        if call.path
+        else None
+    )
+    if pattern is None:
+        return None
+    head = (
+        f"BLOCKED by file-lock-guard: {call.path} is protected "
+        f"(it matches `{pattern}` in {config_path()}).\n"
+    )
+    mint = f'{invocation("lock-approve")} "<batch label>" "{call.path}"'
+    token = read_token()
     if token is None:
-        deny(head +
-             "  There is no approval token. Once a human has approved this change, mint one:\n"
-             "    %s\n"
-             "  A token names the files it covers and expires after %d minutes."
-             % (mint_hint(path), minutes), "no-token")
-    batch, expires, covered = token
-    if time.time() >= expires:
-        deny(head + '  The token for batch "%s" expired %d minutes ago. Mint a fresh one:\n    %s'
-             % (batch, int((time.time() - expires) // 60), mint_hint(path)), "expired-token")
-    if not token_covers(path, covered):
-        deny(head + '  The open token for batch "%s" does not cover this file. It covers:\n%s\n'
-             "  Approval is per batch, so a live token from other work is not a yes for this\n"
-             "  one. Mint a token that names this file:\n    %s"
-             % (batch, "\n".join("    " + item for item in covered) or "    (nothing)",
-                mint_hint(path)), "token-does-not-cover")
-    sys.exit(0)
+        minutes = section.number("token_ttl_seconds", TOKEN_TTL_SECONDS) // 60
+        return Refusal(
+            "no-token",
+            f"{head}  There is no approval token. Once a human has approved this change, "
+            f"mint one:\n    {mint}\n"
+            f"  A token names the files it covers and expires after {minutes} minutes.",
+        )
+    if time.time() >= token.expires:
+        ago = int((time.time() - token.expires) // 60)
+        return Refusal(
+            "expired-token",
+            f'{head}  The token for batch "{token.batch}" expired {ago} minutes ago. '
+            f"Mint a fresh one:\n    {mint}",
+        )
+    if not token.covers(call.path):
+        covered = "\n".join(f"    {each}" for each in token.files) or "    (nothing)"
+        return Refusal(
+            "token-does-not-cover",
+            f'{head}  The open token for batch "{token.batch}" does not cover this file. '
+            f"It covers:\n{covered}\n"
+            "  Approval is per batch, so a live token from other work is not a yes for this\n"
+            f"  one. Mint a token that names this file:\n    {mint}",
+        )
+    return None
 
 
-def lock_approve(argv: List[str]) -> None:
+def approve(argv: list[str]) -> int:
+    """`lock-approve "<batch label>" <path>...`: mints the token, in place of any other."""
     if len(argv) < 2:
-        die('usage: %s "<batch label>" <path> [more paths...]\n'
-            % invocation("lock-approve") +
-            "        a token must name every file it approves — no files, no token")
-    label, paths = argv[0], argv[1:]
-    ttl = int(cli_config("file_lock").get("token_ttl_seconds", 1800))
-    expires = int(time.time()) + ttl
+        die(
+            f'usage: {invocation("lock-approve")} "<batch label>" <path> [more paths...]\n'
+            "        a token must name every file it approves — no files, no token"
+        )
+    label = " ".join(argv[0].split())
+    files = [_covered(path) for path in argv[1:]]
+    ttl = load_config_or_die().section("file_lock").number("token_ttl_seconds", TOKEN_TTL_SECONDS)
+    now = int(time.time())
+    lines = [f"batch: {label}", f"expires: {now + ttl}", "files:", *files]
+    replace_file(_token_file(), "\n".join(lines) + "\n")
+    append_row("lock-approvals.jsonl", {"ts": now, "batch": label, "files": files})
 
-    covered = []
-    for raw in paths:
-        resolved = os.path.realpath(os.path.expanduser(raw))
-        covered.append(resolved + "/" if os.path.isdir(resolved) else resolved)
+    print(f'Approval token minted for batch "{label}" ({ttl // 60} minutes).')
+    for each in files:
+        print(f"  covers: {each}")
+    return 0
 
-    path = token_file()
-    with open(path, "w") as handle:
-        handle.write("batch: %s\nexpires: %d\nfiles:\n%s\n"
-                     % (label, expires, "\n".join(covered)))
-    os.chmod(path, 0o600)
-    with open(os.path.join(state_dir(), "lock-approvals.jsonl"), "a") as log:
-        log.write(json.dumps({"ts": int(time.time()), "batch": label, "files": covered}) + "\n")
 
-    print('Approval token minted for batch "%s" (%d minutes).' % (label, ttl // 60))
-    for item in covered:
-        print("  covers: %s" % item)
+def _covered(path: str) -> str:
+    """The line a token lists a path on: the file a link leads to, a folder with its slash."""
+    real = os.path.realpath(os.path.expanduser(path))
+    if len(real.splitlines()) != 1:
+        die(f"a token lists one path on each line, so it cannot name {real!r}")
+    return os.path.join(real, "") if os.path.isdir(real) else real

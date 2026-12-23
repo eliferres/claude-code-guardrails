@@ -1,113 +1,151 @@
-"""Where the project, its config and its state live, and how a job names itself."""
+"""Where the project and its config are, and what the config says."""
+
+from __future__ import annotations
 
 import json
 import os
 import sys
-from typing import Any, Dict, NoReturn
+from typing import Any, NoReturn
 
-
-def kit_root() -> str:
-    """A kit checkout keeps this package in tools/ beside guardrails.json. Installed
-    it lives in site-packages, so the kit is the project the hook runs for."""
-    tools = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-    checkout = os.path.dirname(tools)
-    if os.path.basename(tools) == "tools" and os.path.isfile(os.path.join(checkout, "guardrails.json")):
-        return checkout
-    for var in ("GUARDRAILS_PROJECT_DIR", "CLAUDE_PROJECT_DIR"):
-        value = os.environ.get(var)
-        if value:
-            return os.path.realpath(os.path.expanduser(value))
-    return os.path.realpath(os.getcwd())
-
-
-KIT_ROOT = kit_root()
+PROJECT_VARIABLES = ("GUARDRAILS_PROJECT_DIR", "CLAUDE_PROJECT_DIR")
 DENY = 2
 
-# Each tools/*.sh wrapper exports its own $0, so a clone keeps naming the script the
-# reader ran; installed there is no wrapper, and the console script's own name is the
-# only thing they can type.
-PROG = os.environ.get("GUARDRAILS_PROG") or os.path.basename(sys.argv[0])
-if PROG == "__main__.py":  # python -m claude_code_guardrails
-    PROG = "claude-code-guardrails"
-
-JOB_SCRIPTS = {
-    "command-guard": "command-guard.sh",
-    "file-lock": "file-lock-guard.sh",
-    "syntax-guard": "syntax-guard.sh",
-    "secret-scan": "pre-push-secret-scan.sh",
-    "lock-approve": "lock-approve.sh",
-    "claims-guard": "claims-guard.sh",
+_JOB_SCRIPTS = {
     "claims-clear": "claims-clear.sh",
     "claims-takeover": "claims-takeover.sh",
-    "liveness": "liveness.sh",
+    "lock-approve": "lock-approve.sh",
 }
 
 
-def invocation(job: str) -> str:
-    """How to run one of the jobs, in the form the reader themself used."""
-    if os.environ.get("GUARDRAILS_PROG"):
-        return os.path.join(os.path.dirname(PROG), JOB_SCRIPTS[job])
-    return "%s %s" % (PROG, job)
+class ConfigError(Exception):
+    """guardrails.json is missing, does not parse, or holds the wrong kind of value."""
 
 
-# ---------------------------------------------------------------- config + paths
+class Section:
+    """One section of guardrails.json, read by name and type."""
 
-def project_dir() -> str:
-    for var in ("GUARDRAILS_PROJECT_DIR", "CLAUDE_PROJECT_DIR"):
-        value = os.environ.get(var)
+    def __init__(self, name: str, values: dict[str, Any]) -> None:
+        self._name = name
+        self._values = values
+
+    def number(self, key: str, default: int) -> int:
+        """A whole number, or the default when the config leaves it out."""
+        value = self._values.get(key, default)
+        if not isinstance(value, (int, float)):
+            raise ConfigError(f"{self._name}.{key} must be a number")
+        return int(value)
+
+    def strings(self, key: str) -> list[str]:
+        """A list of text, empty when the config leaves it out."""
+        value = self._values.get(key) or []
+        if not isinstance(value, list) or not all(isinstance(each, str) for each in value):
+            raise ConfigError(f"{self._name}.{key} must be a list of strings")
+        return value
+
+    def entries(self, key: str) -> list[dict[str, Any]]:
+        """A list of objects, empty when the config leaves it out."""
+        value = self._values.get(key) or []
+        if not isinstance(value, list) or not all(isinstance(each, dict) for each in value):
+            raise ConfigError(f"{self._name}.{key} must be a list of objects")
+        return value
+
+
+class Config:
+    """guardrails.json."""
+
+    def __init__(self, values: object) -> None:
+        if not isinstance(values, dict):
+            raise ConfigError("the config must be a JSON object")
+        self._values = values
+
+    def section(self, name: str) -> Section:
+        """A named section, empty when the config leaves it out."""
+        value = self._values.get(name) or {}
+        if not isinstance(value, dict):
+            raise ConfigError(f"{name} must be an object")
+        return Section(name, value)
+
+    def entries(self, key: str) -> list[dict[str, Any]]:
+        """A list of objects at the top level of the config."""
+        return Section("the config", self._values).entries(key)
+
+
+def load_config(path: str | None = None) -> Config:
+    """The project's config. Raises ConfigError with the reason it cannot be read."""
+    try:
+        with open(path or config_path(), encoding="utf-8") as handle:
+            return Config(json.load(handle))
+    except OSError as error:
+        raise ConfigError(error.strerror or str(error)) from error  # its text repeats the path
+    except ValueError as error:
+        raise ConfigError(str(error)) from error
+
+
+def load_config_or_die() -> Config:
+    """The config for a job a person runs, who is there to read why it cannot be."""
+    try:
+        return load_config()
+    except ConfigError as error:
+        die(f"cannot read {config_path()}: {error}")
+
+
+def _folder_from(variables: tuple[str, ...]) -> str | None:
+    for variable in variables:
+        value = os.environ.get(variable)
         if value:
             return os.path.realpath(os.path.expanduser(value))
-    return KIT_ROOT
+    return None
+
+
+def kit_root() -> str:
+    """The checkout this package runs from, or the project when it is an installed one.
+
+    A checkout keeps the package in tools/, beside guardrails.json.
+    """
+    tools = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    checkout = os.path.dirname(tools)
+    beside = os.path.isfile(os.path.join(checkout, "guardrails.json"))
+    if os.path.basename(tools) == "tools" and beside:
+        return checkout
+    return _folder_from(PROJECT_VARIABLES) or os.path.realpath(os.getcwd())
+
+
+def project_dir() -> str:
+    """The project the guards protect."""
+    return _folder_from(PROJECT_VARIABLES) or kit_root()
 
 
 def config_path() -> str:
-    value = os.environ.get("GUARDRAILS_CONFIG")
-    if value:
-        return os.path.realpath(os.path.expanduser(value))
-    return os.path.join(project_dir(), "guardrails.json")
+    """Where the project's guardrails.json is."""
+    return _folder_from(("GUARDRAILS_CONFIG",)) or os.path.join(project_dir(), "guardrails.json")
 
 
 def state_dir() -> str:
-    value = os.environ.get("GUARDRAILS_STATE_DIR")
-    path = (os.path.realpath(os.path.expanduser(value)) if value
-            else os.path.join(project_dir(), ".guardrails"))
+    """The folder of tokens, claims and logs, made if it is not there."""
+    path = _folder_from(("GUARDRAILS_STATE_DIR",)) or os.path.join(project_dir(), ".guardrails")
     os.makedirs(path, exist_ok=True)
     return path
 
 
-def guard_config(section: str) -> Dict[str, Any]:
-    """Guards fail OPEN on a missing or broken config: a config typo must never brick
-    the harness. `liveness` is the piece that notices a guard has stopped guarding.
-    The warning keeps that fail-open visible to whoever reads the hook output."""
-    path = config_path()
-    try:
-        with open(path) as handle:
-            return json.load(handle).get(section) or {}
-    except OSError as error:
-        reason = error.strerror or str(error)  # the OSError text repeats the path
-    except Exception as error:
-        reason = str(error)
-    sys.stderr.write("%s: warning: config %s: %s; the guard is letting this call through\n"
-                     % (PROG, path, reason))
-    sys.exit(0)
+def program_name() -> str:
+    """What the reader ran: the shim, which passes on its own name, or the installed command."""
+    name = os.environ.get("GUARDRAILS_PROG") or os.path.basename(sys.argv[0])
+    return "claude-code-guardrails" if name == "__main__.py" else name
 
 
-def cli_config(section: str) -> Dict[str, Any]:
-    """CLI tools fail LOUD instead — a human is reading the output."""
-    try:
-        with open(config_path()) as handle:
-            return json.load(handle).get(section) or {}
-    except Exception as error:
-        die("cannot read %s: %s" % (config_path(), error))
+def invocation(job: str) -> str:
+    """How to run one of the jobs, in the form the reader used."""
+    if os.environ.get("GUARDRAILS_PROG"):
+        return os.path.join(os.path.dirname(program_name()), _JOB_SCRIPTS[job])
+    return f"{program_name()} {job}"
+
+
+def warn(message: str) -> None:
+    """One line on stderr that changes no verdict."""
+    sys.stderr.write(f"{program_name()}: warning: {message}\n")
 
 
 def die(message: str) -> NoReturn:
-    """A usage or configuration error: one line on stderr, exit 2."""
-    sys.stderr.write("%s: %s\n" % (PROG, message))
+    """Ends on a usage or configuration error: the reason on stderr, exit 2."""
+    sys.stderr.write(f"{program_name()}: {message}\n")
     sys.exit(2)
-
-
-def target_path(payload: Dict[str, Any]) -> str:
-    tool_input = payload.get("tool_input") or {}
-    raw = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
-    return os.path.realpath(os.path.expanduser(raw)) if raw else ""

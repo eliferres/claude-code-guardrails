@@ -1,4 +1,4 @@
-# Shared fixtures. Sourced by run-tests.sh and by every red case.
+# Shared fixtures. Sourced by suite.sh, for the numbered cases, and by every red case.
 # Each test builds its own throwaway project, so no test can see another's state.
 
 make_project() {
@@ -31,8 +31,8 @@ make_project() {
       },
       {
         "id": "force-push-protected",
-        "pattern": "\\bgit\\s+(-C\\s+\\S+\\s+)*push\\b(?=[^|;&]*(--force(?!-with-lease)|\\s-f(\\s|$)))(?=[^|;&]*\\b(main|master)\\b)",
-        "blocks": "a force-push to a protected branch, which rewrites history other people have already pulled",
+        "pattern": "\\bgit\\s+(-C\\s+\\S+\\s+)*push\\b(?=[^|;&]*\\s--mirror(?=\\s|$)|(?=[^|;&]*\\s(?:--force|--delete|-[fd])(?=\\s|$))[^|;&]*(?<![\\w/.-])(?:refs/heads/)?(?:main|master)(?![\\w/.-]))",
+        "blocks": "a force-push to a protected branch, or its deletion, which rewrites history other people have already pulled",
         "instead": "push a branch and open a pull request, or use --force-with-lease on your own branch"
       },
       {

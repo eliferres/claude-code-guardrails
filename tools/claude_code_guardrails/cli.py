@@ -1,63 +1,46 @@
-"""Dispatch from a job name to its implementation."""
+"""From a job name to the code that does it."""
 
-import random
+from __future__ import annotations
+
 import sys
-from typing import Any, List, NoReturn, Optional
+from importlib import import_module
+from types import ModuleType
+from typing import NoReturn
 
-from . import __version__
-from .claims import claims_clear, claims_guard, claims_takeover
-from .command_guard import command_guard
-from .config import PROG, die
-from .decisions import RUN, deny, log_decision, sample_allow_every
-from .liveness import liveness
-from .lock import file_lock, lock_approve
-from .secret_scan import secret_scan
-from .syntax import syntax_guard
+from .config import die, program_name
+from .hook import run_guard
+from .version import __version__
 
-
-COMMANDS = {
-    "command-guard": lambda argv: command_guard(),
-    "file-lock": lambda argv: file_lock(),
-    "syntax-guard": lambda argv: syntax_guard(),
-    "secret-scan": secret_scan,
-    "lock-approve": lock_approve,
-    "claims-guard": lambda argv: claims_guard(),
-    "claims-clear": claims_clear,
-    "claims-takeover": claims_takeover,
-    "liveness": liveness,
+# Each job imports only its own module: a hook runs on every tool call, and what it
+# does not load it does not wait for.
+_GUARDS = {
+    "claims-guard": "claims",
+    "command-guard": "command_guard",
+    "file-lock": "lock",
+    "syntax-guard": "syntax",
+}
+_COMMANDS = {
+    "claims-clear": ("claims", "clear"),
+    "claims-takeover": ("claims", "take_over"),
+    "liveness": ("liveness", "liveness"),
+    "lock-approve": ("lock", "approve"),
+    "secret-scan": ("secret_scan", "secret_scan"),
 }
 
 
-GUARDS = ("command-guard", "file-lock", "syntax-guard", "claims-guard")
-
-
-def run_guard(job: str, argv: List[str]) -> NoReturn:
-    """Runs a guard and logs one allowed call in N. Refusals log themselves in deny().
-    Claude Code reads every exit but 2 as allow, so a guard that crashes has
-    checked nothing and refuses the call."""
-    RUN["guard"] = job
-    try:
-        COMMANDS[job](argv)
-        code: Any = 0
-    except SystemExit as done:
-        code = done.code
-    except Exception as error:
-        deny("%s: %s hit an internal error and refused the call (%s: %s)"
-             % (PROG, job, type(error).__name__, " ".join(str(error).split())), "guard-error")
-    if code in (0, None):
-        every = sample_allow_every()
-        if every > 0 and random.randrange(every) == 0:
-            log_decision("allow", None)
-    sys.exit(code)
-
-
-def main(argv: Optional[List[str]] = None) -> None:
-    args = sys.argv[1:] if argv is None else argv
-    if args[:1] == ["--version"]:
-        print("claude-code-guardrails %s" % __version__)
+def main(argv: list[str] | None = None) -> NoReturn:
+    """Runs the job the first argument names and exits with its code."""
+    job, *args = (sys.argv[1:] if argv is None else argv) or [""]
+    if job == "--version":
+        print(f"claude-code-guardrails {__version__}")
         sys.exit(0)
-    if not args or args[0] not in COMMANDS:
-        die("usage: %s <%s> [args]" % (PROG, "|".join(sorted(COMMANDS))))
-    if args[0] in GUARDS:
-        run_guard(args[0], args[1:])
-    sys.exit(COMMANDS[args[0]](args[1:]) or 0)
+    if job in _GUARDS:
+        sys.exit(run_guard(job, _load(_GUARDS[job]).guard))
+    if job in _COMMANDS:
+        module, function = _COMMANDS[job]
+        sys.exit(getattr(_load(module), function)(args))
+    die(f"usage: {program_name()} <{'|'.join(sorted([*_GUARDS, *_COMMANDS]))}> [args]")
+
+
+def _load(module: str) -> ModuleType:
+    return import_module(f".{module}", __package__)

@@ -1,132 +1,282 @@
-"""Which files a shell command writes, and the check that keeps it off protected ones."""
+"""Which files a shell command writes, and the check that keeps it off protected ones.
 
-import glob
+The file lock sees the Write and Edit tools only. This is the same lock for the
+shell: a redirect, tee, cp, mv, rm and the other commands below may not reach a
+file the config protects.
+"""
+
+from __future__ import annotations
+
 import os
 import re
-from typing import FrozenSet, List, Optional, Tuple
+from collections.abc import Callable, Iterator
+from typing import NamedTuple
 
-from .config import config_path, guard_config, project_dir
-from .decisions import deny
-from .path_rules import matched_pattern, path_matches
-from .shell import brace_expansions, commands_in_folder, operands, reassigned_names, resolve_word
+from .path_rules import in_temp, is_pattern, matched_pattern, path_matches, temp_roots
+from .shell_folders import Placed, Shell, expand, wildcard_matches
+from .shell_tree import Word
+from .shell_words import brace_expansions, glob_matches, is_glob, plain, quote
 
-
-def copy_destinations(args: List[str], cwd: Optional[str], unreadable: FrozenSet[str]) -> List[str]:
-    """Where a cp or mv lands: into -t DIR, else onto its last operand, which when it
-    is a folder receives each source under its own name."""
-    for index, arg in enumerate(args):
-        if arg == "-t" and index + 1 < len(args):
-            sources = operands(args[:index] + args[index + 2:])
-            return [os.path.join(args[index + 1], os.path.basename(s.rstrip("/"))) for s in sources]
-        if arg.startswith("--target-directory="):
-            sources = operands([a for a in args if a != arg])
-            return [os.path.join(arg.split("=", 1)[1], os.path.basename(s.rstrip("/"))) for s in sources]
-    words = operands(args)
-    if len(words) < 2:
-        return []
-    *sources, destination = words
-    resolved = resolve_word(destination, cwd, unreadable)
-    if destination.endswith("/") or (resolved and os.path.isdir(resolved)):
-        return [os.path.join(destination, os.path.basename(s.rstrip("/"))) for s in sources]
-    return [destination]
+# The name a file gets when a command names it through something not known here.
+_UNKNOWN_NAME = "\ufffd"
+# Wrappers that change neither what rm deletes nor where: not xargs, not env -C.
+_HARMLESS_WRAPPERS = {"-", "command", "env", "nice", "noglob", "nohup", "sudo", "time"}
+# The letters whose value is a script to run, and those whose value ends the cluster.
+_IN_PLACE = {"perl": ("eE", "ImM"), "ruby": ("e", "Ir"), "sed": ("ef", "")}
+_OUTPUT_OPTIONS = {
+    "curl": ("o", "--output"),
+    "sort": ("o", "--output"),
+    "wget": ("O", "--output-document"),
+}
 
 
-def written_paths(command: str, cwd: Optional[str]) -> Tuple[List[str], List[str]]:
-    """Every file this command writes through a redirect, tee, sed -i, cp or mv,
-    after brace expansion: (the ones resolved to a real path in every folder the
-    command may be in, the relative ones written after a move the guard could not
-    read, as written)."""
-    unreadable = reassigned_names(command)
-    found, unplaced = [], []
-    for name, args, redirects, _, places in commands_in_folder(command, cwd):
-        args = [word for arg in args for word in brace_expansions(arg)]
-        targets = [word for op, target in redirects
-                   if ">" in op and not (op.endswith("&") and re.fullmatch(r"[0-9]+|-", target))
-                   for word in brace_expansions(target)]
-        if name == "tee":
-            targets += operands(args)
-        elif name == "sed" and any(re.match(r"^-[a-zA-Z]*i|^--in-place", arg) for arg in args):
-            targets += operands(args)
-        elif name in ("cp", "mv"):
-            targets += {target for place in (places or {None})
-                        for target in copy_destinations(args, place, unreadable)}
-        for target in targets:
-            for place in places or {None}:
-                path = resolve_word(target, place, unreadable)
-                if path and path != "/dev/null":
-                    found.append(path)
-            if not places and not re.match(r"[/~]", target) and not re.search(r"[$`]", target):
-                unplaced.append(target)
-    return found, unplaced
+class Hit(NamedTuple):
+    """A protected file a command would change, and the pattern that covers it."""
+
+    path: str
+    pattern: str
+    removes: bool
+    lost: bool  # judged by its name alone, in a folder the guard lost track of
 
 
-def protected_match(path: str, protected: List[str], root: str) -> Optional[str]:
-    """The protected pattern a write target hits. A target holding * ? or [ is a glob
-    the shell expands first: it hits a protected pattern when any file it matches
-    now does, or when a literal protected path would match it later."""
-    pattern = matched_pattern(path, protected, root)
-    if pattern or not re.search(r"[*?[]", path):
-        return pattern
-    for match in glob.glob(path):
-        pattern = matched_pattern(os.path.realpath(match), protected, root)
+class _Target(NamedTuple):
+    text: str
+    removes: bool = False
+
+
+def protected_write(placed: list[Placed], protected: list[str], root: str) -> Hit | None:
+    """The first protected file the commands write, move or remove. Raises UnreadableError."""
+    aims = dict.fromkeys(  # each one once: a loop may name the same file many times
+        (target, shell.folder)
+        for command in placed
+        for shell in sorted(command.shells, key=str)
+        for target in _targets(command, shell)
+    )
+    hits = (_hit(target, folder, protected, root) for target, folder in aims)
+    return next((hit for hit in hits if hit), None)
+
+
+def deletes_only_temp(placed: list[Placed]) -> bool:
+    """Whether the commands do nothing but delete inside temp folders.
+
+    Paths are resolved before the command runs, so any other command in the line (a
+    link, a move, a script) could change what a temp path points at by the time rm
+    reaches it. That is why only rm, a cd into temp and a plain assignment qualify.
+    A temp folder itself, a `..` or a link that leads out, and a path that cannot be
+    worked out all count as outside.
+    """
+    names = [each.program.name for each in placed]
+    return "rm" in names and all(_only_temp(each) for each in placed)
+
+
+def _only_temp(command: Placed) -> bool:
+    program = command.program
+    if not {plain(word.text) for word in program.wrappers} <= _HARMLESS_WRAPPERS:
+        return False
+    if program.name == "cd":  # one that fails leaves the shell as it was, to delete there
+        failed = command.left & command.shells
+        return not failed and all(_is_temp_folder(shell.folder) for shell in command.left)
+    if program.name == "rm":
+        return all(_deletes_in_temp(program.args, shell) for shell in command.shells)
+    splits = any(word.text.startswith("IFS") for word in program.assignments)
+    return not program.name and not splits  # a new IFS cuts paths where this does not look
+
+
+def _is_temp_folder(folder: str | None) -> bool:
+    return folder is not None and (in_temp(folder) or os.path.realpath(folder) in temp_roots())
+
+
+def _deletes_in_temp(args: tuple[Word, ...], shell: Shell) -> bool:
+    for target in _operands(_expanded(args, shell)):
+        if target is None or (shell.folder is None and not target.startswith("/")):
+            return False
+        path = plain(os.path.join(shell.folder or "", target))  # each wildcard taken as live
+        if not all(in_temp(each) for each in [path, *glob_matches(path)]):
+            return False
+    return True
+
+
+def _targets(command: Placed, shell: Shell) -> Iterator[_Target]:
+    """Everything a command writes, as it would name it. What it cannot name is left out."""
+    if shell.folder is None:
+        shell = shell.assign("PWD", ".")  # wherever the shell is, $PWD/x is ./x
+    for redirect in command.redirects:
+        if redirect.writes:
+            for text in _expanded([redirect.target], shell):
+                yield from [_Target(text)] if text else []
+    writer = WRITERS.get(command.program.name)
+    if writer:
+        yield from writer(command.program.name, _passed(command.program.args, shell))
+
+
+def _expanded(words: tuple[Word, ...] | list[Word], shell: Shell) -> list[str | None]:
+    return [
+        expand(word._replace(text=text), shell)
+        for word in words
+        for text in brace_expansions(word.text)
+    ]
+
+
+def _passed(words: tuple[Word, ...], shell: Shell) -> list[str | None]:
+    """The arguments as a program gets them: a wildcard gives way to the files it matches."""
+    given: list[str | None] = []
+    for text in _expanded(words, shell):
+        given += (wildcard_matches(text, shell) if text else []) or [text]
+    return given
+
+
+def _operands(args: list[str | None]) -> list[str | None]:
+    """The arguments that are not options; after a -- all of them are operands."""
+    end = args.index("--") if "--" in args else len(args)
+    before = [arg for arg in args[:end] if arg is None or arg == "-" or not arg.startswith("-")]
+    return before + args[end + 1 :]
+
+
+def _every_operand(_: str, args: list[str | None]) -> Iterator[_Target]:
+    yield from (_Target(arg) for arg in _operands(args) if arg)
+
+
+def _removed(_: str, args: list[str | None]) -> Iterator[_Target]:
+    yield from (_Target(arg, removes=True) for arg in _operands(args) if arg)
+
+
+def _in_place(name: str, args: list[str | None]) -> Iterator[_Target]:
+    """sed, perl and ruby with -i: the files they are given, but not the script to run on them."""
+    letters, enders = _IN_PLACE[name]
+    if not _has_option(rf"-(?![{enders}_])[A-Za-z0-9]*i|--in-place", args):
+        return
+    files = [
+        arg
+        for before, arg in zip(["", *args], args)
+        if not re.fullmatch(rf"-[A-Za-z0-9]*[{letters}]|--(?:expression|file)", before or "")
+    ]
+    operands = [arg for arg in _operands(files) if arg != ""]  # BSD sed: -i ''
+    first = 0 if _has_option(rf"-[^-]*[{letters}]|--(?:expression|file)", args) else 1
+    yield from (_Target(arg) for arg in operands[first:] if arg)
+
+
+def _has_option(pattern: str, args: list[str | None]) -> bool:
+    return any(arg and re.match(pattern, arg) for arg in args)
+
+
+def _output_option(name: str, args: list[str | None]) -> Iterator[_Target]:
+    letter, long = _OUTPUT_OPTIONS[name]
+    for place, arg in enumerate(args):
+        match = re.fullmatch(rf"-[A-Za-z]*?{letter}(.*)|{long}(?:=(.*))?", arg or "", re.DOTALL)
+        if match:
+            following = args[place + 1] if place + 1 < len(args) else None
+            text = match.group(1) or match.group(2) or following
+            yield from [_Target(text)] if text else []
+
+
+def _disk_dump(_: str, args: list[str | None]) -> Iterator[_Target]:
+    yield from (_Target(arg[3:]) for arg in args if arg and arg.startswith("of="))
+
+
+def _copied(_: str, args: list[str | None]) -> Iterator[_Target]:
+    """cp and the like: into a folder every source keeps its own name."""
+    folder, rest = _target_folder(args)
+    operands = _operands(rest)
+    if folder is None and operands:
+        folder = operands.pop() if len(operands) > 1 else "."
+    if folder is None:
+        return
+    yield _Target(folder)
+    for source in operands:
+        name = os.path.basename(source.rstrip("/")) if source else _UNKNOWN_NAME
+        yield _Target(os.path.join(folder, name))
+
+
+def _target_folder(args: list[str | None]) -> tuple[str | None, list[str | None]]:
+    """The folder a -t or --target-directory names, and the other arguments."""
+    for place, arg in enumerate(args):
+        match = re.fullmatch(r"-[A-Za-z]*?t(.*)|--t[a-z-]*(?:=(.*))?", arg or "", re.DOTALL)
+        if match:
+            value = match.group(1) or match.group(2)
+            if value:
+                return value, args[:place] + args[place + 1 :]
+            return (args[place + 1 : place + 2] or [None])[0], args[:place] + args[place + 2 :]
+    return None, args
+
+
+def _moved(name: str, args: list[str | None]) -> Iterator[_Target]:
+    folder, rest = _target_folder(args)
+    operands = _operands(rest)
+    yield from (_Target(arg, removes=True) for arg in operands[: None if folder else -1] if arg)
+    yield from _copied(name, args)
+
+
+WRITERS: dict[str, Callable[[str, list[str | None]], Iterator[_Target]]] = {
+    "cp": _copied,
+    "curl": _output_option,
+    "dd": _disk_dump,
+    "install": _copied,
+    "ln": _copied,
+    "mv": _moved,
+    "patch": _every_operand,
+    "perl": _in_place,
+    "rm": _removed,
+    "rsync": _copied,
+    "ruby": _in_place,
+    "sed": _in_place,
+    "shred": _every_operand,
+    "sort": _output_option,
+    "sponge": _every_operand,
+    "tee": _every_operand,
+    "truncate": _every_operand,
+    "unlink": _removed,
+    "wget": _output_option,
+}
+
+
+def _hit(target: _Target, folder: str | None, protected: list[str], root: str) -> Hit | None:
+    lost = folder is None and not target.text.startswith("/")
+    if lost:
+        path, pattern = plain(target.text), _pattern_by_name(target, protected)
+    else:
+        path, pattern = _pattern_by_path(
+            target, os.path.join(quote(folder or ""), target.text), protected, root
+        )
+    return Hit(path, pattern, target.removes, lost) if pattern else None
+
+
+def _pattern_by_path(
+    target: _Target, marked: str, protected: list[str], root: str
+) -> tuple[str, str | None]:
+    """The file a target names and the pattern it hits, if any. A glob is every file it matches."""
+    path = plain(marked)  # which is also what a glob that matches nothing names, in bash
+    for each in [path, *(glob_matches(marked) if is_glob(marked) else [])]:
+        pattern = matched_pattern(each, protected, root)
         if pattern:
-            return pattern
-    for pattern in protected:
-        literal = os.path.expanduser(pattern if os.path.isabs(pattern) else os.path.join(root, pattern))
-        if not re.search(r"[*?[]", literal) and path_matches(literal, path):
-            return pattern
-    return None
+            return os.path.realpath(each), pattern
+    if is_glob(marked):  # it also takes a protected file that is not there yet
+        exact = [pattern for pattern in protected if not is_pattern(pattern)]
+        return path, _first_covered(exact, path, root)
+    if target.removes and os.path.isdir(path):  # and a folder goes with all it holds
+        return path, _first_covered(protected, os.path.realpath(path) + "/*", root)
+    return path, None
 
 
-def unplaced_match(target: str, protected: List[str]) -> Optional[str]:
-    """The protected pattern a relative target written in an unknown folder could
-    hit. That folder could be any folder, so the target hits every pattern whose
-    last part its name matches; a bare * (tools/*) matches every name."""
-    name = os.path.basename(target.rstrip("/"))
+def _first_covered(patterns: list[str], glob: str, root: str) -> str | None:
+    """The first pattern that, taken as a path, a glob covers."""
+    paths = (os.path.join(root, os.path.expanduser(pattern)) for pattern in patterns)
+    return next((each for each, path in zip(patterns, paths) if path_matches(path, glob)), None)
+
+
+def _pattern_by_name(target: _Target, protected: list[str]) -> str | None:
+    """The pattern a relative target could hit in a folder the guard lost track of.
+
+    That could be any folder, so only the last part of each name counts, and a bare
+    * (tools/*) takes every name. A removal is let off that last one, unless it names
+    the whole path: deleting an ordinary file in an unknown folder is too common to refuse.
+    """
+    written = os.path.normpath("/" + plain(target.text))  # which drops a leading ../
+    name = os.path.basename(written)
     for pattern in protected:
         last = os.path.basename(pattern)
-        if path_matches(name, last) or (re.search(r"[*?[]", name) and path_matches(last, name)):
+        if target.removes and not last.strip("*"):
+            if any(path_matches(each, "*/" + pattern) for each in (written, written + "/*")):
+                return pattern
+        elif path_matches(name, last) or (is_glob(target.text) and path_matches(last, name)):
             return pattern
     return None
-
-
-def refuse_write(what: str, pattern: str, flat: str) -> None:
-    deny(
-        "BLOCKED by command-guard [shell-write-protected]: this command writes %s\n"
-        "  (it matches `%s` in %s).\n"
-        "  command: %s\n"
-        "  instead: make the change with the Write or Edit tool, where the file lock asks\n"
-        "  for an approval token; a shell write would go around that check."
-        % (what, pattern, config_path(), flat), "shell-write-protected")
-
-
-def shell_write_check(command: str, flat: str, cwd: Optional[str]) -> None:
-    """The file lock sees the Write and Edit tools only, so the same protected paths
-    are refused here when a shell command would write them."""
-    protected = guard_config("file_lock").get("protected") or []
-    if not protected:
-        return
-    try:
-        paths, unplaced = written_paths(command, cwd)
-    except ValueError as error:
-        # Unparseable means unreadable, not harmless: refuse it when it could write.
-        if re.search(r">|\b(tee|sed|cp|mv)\b", command):
-            deny("BLOCKED by command-guard [shell-write-protected]: this command could write a\n"
-                 "  file and cannot be read safely (%s), so the guard cannot tell whether it\n"
-                 "  touches a protected one.\n"
-                 "  command: %s\n"
-                 "  instead: fix the quoting, or make the change with the Write or Edit tool."
-                 % (error, flat), "shell-write-protected")
-        return
-    root = project_dir()
-    for path in paths:
-        pattern = protected_match(path, protected, root)
-        if pattern:
-            refuse_write("%s, a protected file" % path, pattern, flat)
-    for target in unplaced:
-        pattern = unplaced_match(target, protected)
-        if pattern:
-            refuse_write("%s in a folder the guard lost track of (after a cd -, a cd\n"
-                         "  into a variable, CDPATH, pushd +N, eval or source), where it could be a\n"
-                         "  protected file"
-                         % target, pattern, flat)

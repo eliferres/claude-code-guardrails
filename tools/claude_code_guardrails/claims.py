@@ -1,146 +1,224 @@
-"""Cross-session write claims: the guard, release and takeover."""
+"""Write claims across sessions: the guard, the release and the takeover."""
+
+from __future__ import annotations
 
 import hashlib
-import json
 import os
 import sys
 import time
-from typing import Any, Dict, List
+from typing import NamedTuple
 
-from .config import cli_config, die, guard_config, invocation, project_dir, state_dir, target_path
-from .decisions import deny, hook_input
+from .config import Config, die, invocation, load_config_or_die, project_dir
+from .hook import Call, Refusal, read_call
 from .path_rules import matched_pattern
+from .state import append_row, exclusive, replace_file, state_file
+
+CLAIM_TTL_SECONDS = 1800
+TAKEOVER_TTL_SECONDS = 600
+
+# A row is one line of three fields, so what would break one is written as an escape.
+_ESCAPES = str.maketrans({"\t": "\\t", "\n": "\\n", "\r": "\\r"})
 
 
-def claims_file() -> str:
-    return os.path.join(state_dir(), "claims.tsv")
+class Claim(NamedTuple):
+    """A session's hold on a file: `path` is where every link to it leads."""
+
+    since: float
+    session: str
+    path: str
+
+    @property
+    def minutes(self) -> int:
+        """How long ago it was made."""
+        return int((time.time() - self.since) // 60)
 
 
-def read_claims(ttl: int) -> List[List[str]]:
-    now = time.time()
-    rows = []
+def _claims_file() -> str:
+    return state_file("claims.tsv")
+
+
+def _read_claims(config: Config) -> list[Claim]:
+    """The claims still live. A row that does not read as one is dropped."""
+    oldest = time.time() - config.section("claims").number("ttl_seconds", CLAIM_TTL_SECONDS)
+    claims = []
     try:
-        with open(claims_file()) as handle:
-            for line in handle:
-                parts = line.rstrip("\n").split("\t")
-                if len(parts) == 3 and now - float(parts[0]) < ttl:
-                    rows.append(parts)
-    except (OSError, ValueError):
-        pass
-    return rows
-
-
-def write_claims(rows: List[List[str]]) -> None:
-    path = claims_file()
-    temporary = "%s.tmp.%d" % (path, os.getpid())
-    with open(temporary, "w") as handle:
-        handle.write("".join("\t".join(row) + "\n" for row in rows[-500:]))
-    os.replace(temporary, path)
-
-
-def takeover_marker(path: str) -> str:
-    return os.path.join(state_dir(), "takeover-" + hashlib.sha1(path.encode()).hexdigest()[:16])
-
-
-def session_id(payload: Dict[str, Any]) -> str:
-    return os.environ.get("GUARDRAILS_SESSION_ID") or payload.get("session_id") or "unknown"
-
-
-def claims_guard() -> None:
-    payload = hook_input()
-    path = target_path(payload)
-    root = project_dir()
-    if not path or not path.startswith(root + os.sep):
-        sys.exit(0)
-    config = guard_config("claims")
-    if matched_pattern(path, config.get("exempt") or [], root):
-        sys.exit(0)
-
-    ttl = int(config.get("ttl_seconds", 1800))
-    mine = session_id(payload)
-    rows = read_claims(ttl)
-    holders = [row for row in rows if row[2] == path and row[1] != mine]
-
-    marker = takeover_marker(path)
-    granted = (os.path.exists(marker)
-               and time.time() - os.path.getmtime(marker) < int(config.get("takeover_ttl_seconds", 600)))
-    if holders and not granted:
-        held_at, holder, _ = holders[-1]
-        deny(
-            "BLOCKED by claims-guard: another session is already writing %s.\n"
-            "  holder: %s (claimed %d minutes ago)\n"
-            "  Two sessions editing one file means the second write silently eats the first.\n"
-            "  If that session is finished, release the claim:\n"
-            '    %s --session "%s" "%s"\n'
-            "  If your work outranks theirs, take it over — logged, and what they were holding\n"
-            "  is written to the takeover ledger so it can be picked up rather than lost:\n"
-            '    %s "%s" "<why yours wins>"'
-            % (path, holder, int((time.time() - float(held_at)) // 60),
-               invocation("claims-clear"), holder, path,
-               invocation("claims-takeover"), path), "claimed-by-another-session")
-
-    rows = [row for row in rows if not (row[1] == mine and row[2] == path)]
-    rows.append(["%.0f" % time.time(), mine, path])
-    write_claims(rows)
-    sys.exit(0)
-
-
-def claims_clear(argv: List[str]) -> None:
-    who = os.environ.get("GUARDRAILS_SESSION_ID") or ""
-    paths = []
-    index = 0
-    while index < len(argv):
-        if argv[index] == "--session" and index + 1 < len(argv):
-            who, index = argv[index + 1], index + 2
-            continue
-        paths.append(os.path.realpath(os.path.expanduser(argv[index])))
-        index += 1
-
-    if not who and not sys.stdin.isatty():
-        # SessionEnd wiring: the session being cleared is the one in the hook payload.
+        with open(_claims_file(), encoding="utf-8") as handle:
+            rows = handle.read().split("\n")
+    except OSError:
+        return []
+    for row in rows:
         try:
-            who = json.loads(sys.stdin.read() or "{}").get("session_id") or ""
-        except Exception:
-            who = ""
-    if not who:
-        die('usage: %s [--session <id>] [path...]\n' % invocation("claims-clear") +
-            "        with no --session, the id comes from GUARDRAILS_SESSION_ID or a hook payload")
-
-    config = cli_config("claims")
-    rows = read_claims(int(config.get("ttl_seconds", 1800)))
-    kept = [row for row in rows
-            if not (row[1] == who and (not paths or row[2] in paths))]
-    write_claims(kept)
-    print("Released %d claim(s) held by %s." % (len(rows) - len(kept), who))
+            since, session, path = row.split("\t")
+            claim = Claim(float(since), session, path)
+        except ValueError:
+            continue
+        if claim.since > oldest:
+            claims.append(claim)
+    return claims
 
 
-def claims_takeover(argv: List[str]) -> None:
+def _write_claims(claims: list[Claim]) -> None:
+    rows = [f"{claim.since:.0f}\t{claim.session}\t{claim.path}\n" for claim in claims]
+    replace_file(_claims_file(), "".join(rows))
+
+
+def _claimed_path(path: str) -> str:
+    return os.path.realpath(os.path.expanduser(path)).translate(_ESCAPES)
+
+
+def _marker(path: str) -> str:
+    """The file that lists the sessions a takeover of this path displaced."""
+    return state_file("takeover-" + hashlib.sha1(path.encode("utf-8", "replace")).hexdigest()[:16])
+
+
+def _displaced(path: str, config: Config) -> list[str]:
+    """The sessions a recent takeover keeps away from a file."""
+    ttl = config.section("claims").number("takeover_ttl_seconds", TAKEOVER_TTL_SECONDS)
+    try:
+        if time.time() - os.path.getmtime(_marker(path)) >= ttl:
+            return []
+        with open(_marker(path), encoding="utf-8") as handle:
+            return handle.read().splitlines()
+    except OSError:
+        return []
+
+
+def _takes_claims(path: str, config: Config) -> bool:
+    """Whether a file can be claimed: it is inside the project and not exempt."""
+    root, exempt = project_dir(), config.section("claims").strings("exempt")
+    inside = bool(path) and _claimed_path(path).startswith(root + os.sep)
+    return inside and not matched_pattern(path, exempt, root)
+
+
+def _this_session(call: Call) -> str:
+    name = os.environ.get("GUARDRAILS_SESSION_ID") or call.session or "unknown"
+    return name.translate(_ESCAPES)
+
+
+def guard(call: Call, config: Config) -> Refusal | None:
+    """Refuses a file another live session holds, and claims it for this one otherwise."""
+    if not _takes_claims(call.path, config):
+        return None
+    path = _claimed_path(call.path)
+    mine = _this_session(call)
+    with exclusive("claims"):
+        claims = _read_claims(config)
+        others = [claim for claim in claims if claim.path == path and claim.session != mine]
+        if others:
+            return _held(others[-1])
+        if mine in _displaced(path, config):
+            return _taken_over(path)
+        kept = [claim for claim in claims if claim.path != path]
+        _write_claims([*kept, Claim(time.time(), mine, path)])
+    return None
+
+
+def _held(claim: Claim) -> Refusal:
+    return Refusal(
+        "claimed-by-another-session",
+        f"BLOCKED by claims-guard: another session is already writing {claim.path}.\n"
+        f"  holder: {claim.session} (claimed {claim.minutes} minutes ago)\n"
+        "  Two sessions editing one file means the second write silently eats the first.\n"
+        "  If that session is finished, release the claim:\n"
+        f'    {invocation("claims-clear")} --session "{claim.session}" "{claim.path}"\n'
+        "  If your work outranks theirs, take it over — logged, and what they were holding\n"
+        "  is written to the takeover ledger so it can be picked up rather than lost:\n"
+        f'    {invocation("claims-takeover")} "{claim.path}" "<why yours wins>"',
+    )
+
+
+def _taken_over(path: str) -> Refusal:
+    return Refusal(
+        "claim-taken-over",
+        f"BLOCKED by claims-guard: another session took over {path}, which this session\n"
+        "  was holding. The reason is the last entry for it in .guardrails/takeover-ledger.jsonl.\n"
+        "  What this session had pending there is now that session's to carry. To take the\n"
+        "  file back, say why in the same ledger:\n"
+        f'    {invocation("claims-takeover")} "{path}" "<why yours wins>"',
+    )
+
+
+def clear(argv: list[str]) -> int:
+    """`claims-clear [--session <id>] [path...]`: releases a session's claims."""
+    session, paths = _session_and_paths(argv)
+    if not session:
+        die(
+            f"usage: {invocation('claims-clear')} [--session <id>] [path...]\n"
+            "        with no --session, the id comes from GUARDRAILS_SESSION_ID or a hook payload"
+        )
+    config = load_config_or_die()
+    with exclusive("claims"):
+        claims = _read_claims(config)
+        kept = [
+            claim
+            for claim in claims
+            if claim.session != session.translate(_ESCAPES) or (paths and claim.path not in paths)
+        ]
+        _write_claims(kept)
+    print(f"Released {len(claims) - len(kept)} claim(s) held by {session}.")
+    return 0
+
+
+def _session_and_paths(argv: list[str]) -> tuple[str, list[str]]:
+    session, paths = os.environ.get("GUARDRAILS_SESSION_ID") or "", []
+    words = iter(argv)
+    for word in words:
+        if word == "--session":
+            session = next(words, "")
+        else:
+            paths.append(_claimed_path(word))
+    if not session and not sys.stdin.isatty():
+        session = _ending_session()
+    return session, paths
+
+
+def _ending_session() -> str:
+    """Wired to SessionEnd, the session to clear is the one in the hook payload."""
+    try:
+        return read_call(sys.stdin.buffer.read()).session
+    except ValueError:
+        return ""
+
+
+def _end_claims(path: str, taker: str, config: Config) -> Claim | None:
+    """Ends every other session's claim on a file, and gives the newest of them."""
+    with exclusive("claims"):
+        claims = _read_claims(config)
+        ended = [each for each in claims if each.path == path and each.session != taker]
+        _write_claims([claim for claim in claims if claim not in ended])
+        replace_file(_marker(path), "".join(f"{claim.session}\n" for claim in ended))
+    return ended[-1] if ended else None
+
+
+def take_over(argv: list[str]) -> int:
+    """`claims-takeover <path> "<reason>"`: ends the other sessions' claims on a file."""
     if len(argv) < 2:
-        die('usage: %s <path> "<one-line reason>"\n' % invocation("claims-takeover") +
-            "        the reason is the ledger entry a human reads later")
-    path = os.path.realpath(os.path.expanduser(argv[0]))
-    reason = argv[1]
-    config = cli_config("claims")
-    ttl = int(config.get("takeover_ttl_seconds", 600))
-
-    rows = read_claims(int(config.get("ttl_seconds", 1800)))
-    holders = [row for row in rows if row[2] == path]
-    displaced = holders[-1] if holders else None
-
-    with open(takeover_marker(path), "w") as handle:
-        handle.write(reason + "\n")
-    entry = {
-        "ts": int(time.time()),
-        "file": path,
-        "reason": reason,
-        "taken_by": os.environ.get("GUARDRAILS_SESSION_ID") or "cli",
-        "displaced_session": displaced[1] if displaced else None,
-        "displaced_claim_age_seconds": int(time.time() - float(displaced[0])) if displaced else None,
-    }
-    with open(os.path.join(state_dir(), "takeover-ledger.jsonl"), "a") as log:
-        log.write(json.dumps(entry) + "\n")
-
-    print("Takeover granted for %d minutes, this file only: %s" % (ttl // 60, path))
-    print("Ledgered in .guardrails/takeover-ledger.jsonl — displaced session: %s"
-          % (entry["displaced_session"] or "none"))
+        die(
+            f'usage: {invocation("claims-takeover")} <path> "<one-line reason>"\n'
+            "        the reason is the ledger entry a human reads later"
+        )
+    path, reason = _claimed_path(argv[0]), argv[1]
+    config = load_config_or_die()
+    ttl = config.section("claims").number("takeover_ttl_seconds", TAKEOVER_TTL_SECONDS)
+    taker = os.environ.get("GUARDRAILS_SESSION_ID") or "cli"
+    displaced = _end_claims(path, taker, config)
+    append_row(
+        "takeover-ledger.jsonl",
+        {
+            "ts": int(time.time()),
+            "file": path,
+            "reason": reason,
+            "taken_by": taker,
+            "displaced_session": displaced.session if displaced else None,
+            "displaced_claim_age_seconds": int(time.time() - displaced.since)
+            if displaced
+            else None,
+        },
+    )
+    print(f"Takeover granted for {ttl // 60} minutes, this file only: {path}")
+    print(
+        "Ledgered in .guardrails/takeover-ledger.jsonl — displaced session: "
+        f"{displaced.session if displaced else 'none'}"
+    )
     print("Whatever that session had pending is now yours to carry, not to drop.")
+    return 0
