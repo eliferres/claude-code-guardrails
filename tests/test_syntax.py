@@ -132,6 +132,7 @@ class EmbeddedTest(ProblemCase):
             "python3 -c 'x = 1 # done' | awk '{print $1}'\n",
             "python3 -c 'x = 1 # done'\n# it's\necho 'x' y\n",
             "python3 -c 'print(\"#ffaa00\")' and 'more'\n",
+            "python3 -c 'x = 1 # done' a 'b c' 'd'\n", "python3 -c 'x = 1 # done' a b='c d'\n",
         ):  # fmt: skip
             with self.subTest(text):
                 self.assert_parses("a.sh", text)

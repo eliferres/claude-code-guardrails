@@ -228,6 +228,11 @@ OUT="$(write_file hook.sh "python3 -c 'print(1)  # done'")"; RC=$?
 if [ "$RC" -eq 0 ]; then
   ok "141 a python3 -c body that ends in a comment is accepted"
 else bad "141 a comment may end a python3 -c body" "exit $RC: $OUT"; fi
+
+OUT="$(write_file hook.sh "python3 -c 'print(1)  # args' a 'b c'")"; RC=$?
+if [ "$RC" -eq 0 ]; then
+  ok "148 so are arguments after such a body"
+else bad "148 arguments may follow a comment that ends the body" "exit $RC: $OUT"; fi
 rm -r "$P"
 
 P="$(make_project)"

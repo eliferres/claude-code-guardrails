@@ -223,14 +223,16 @@ def _is_apostrophe(before: str, after: str) -> bool:
     `before` is the line up to it. A body that really ends there is followed by a blank, a
     newline or an operator, so a letter means an apostrophe inside a word. One after a word
     (the users' files) can only stand in a comment. There the sentence goes on after it, or
-    the quote that was meant to end the body stands at the start of a later line.
+    the quote that was meant to end the body stands at the start of a later line. Arguments
+    may follow a body as well, and there the next quote on the line opens a word.
     """
     if re.match(r"\w", after):
         return True
     in_comment = "#" in re.sub(r'"(?:\\.|[^"\\])*"', "", before)
     between, closing, _ = after.partition("'")
     goes_on = re.match(r"[ \t]+[A-Za-z]", between) or re.search(r"\n[ \t]*$", between)
-    return in_comment and bool(closing) and bool(goes_on)
+    opens_word = re.fullmatch(r"[^\n]*[ \t=]", between)
+    return in_comment and bool(closing and goes_on and not opens_word)
 
 
 def _heredoc_problem(script: str, heredocs: list[tuple[Command, Heredoc]]) -> str | None:
