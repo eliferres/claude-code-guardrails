@@ -68,6 +68,25 @@ JSON
   printf '%s\n' "$dir"
 }
 
+# For the red cases: a project with the config this kit ships, so a pattern that
+# went loose in guardrails.json turns liveness red. Runs from tests/.
+make_kit_project() {
+  local dir
+  dir="$(make_project)" && cp ../guardrails.json "$dir/" && printf '%s\n' "$dir"
+}
+
+# refused <text> <payload>: the last line of a red case. It passes only when $GUARD
+# refuses the payload, in the project $DIR, and the text is in its reason.
+refused() {
+  local out rc
+  out="$(printf '%s' "$2" | GUARDRAILS_PROJECT_DIR="$DIR" bash "$GUARD" 2>&1)"; rc=$?
+  rm -r "$DIR"
+  [ "$rc" -eq 2 ] || { echo "not refused (exit $rc): $out"; exit 1; }
+  case "$out" in *"$1"*) exit 0 ;; esac
+  echo "the refusal does not say '$1': $out"
+  exit 1
+}
+
 bash_payload() {
   printf '{"tool_name":"Bash","tool_input":{"command":"%s"}}' "$1"
 }

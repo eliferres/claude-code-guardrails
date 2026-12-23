@@ -4,18 +4,6 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 . ./fixture.sh
-DIR="$(make_project)"
-cat > "$DIR/content.sh" <<'BODY'
-#!/usr/bin/env bash
-python3 -c '
-# the hook's input isn't trusted
-print(1)
-'
-BODY
-OUT="$(content_payload "$DIR/hook.sh" "$(cat "$DIR/content.sh")" | GUARDRAILS_PROJECT_DIR="$DIR" bash "$GUARD" 2>&1)"
-RC=$?
-rm -r "$DIR"
-[ "$RC" -eq 2 ] || { echo "not blocked (exit $RC): $OUT"; exit 1; }
-case "$OUT" in *"apostrophe"*) exit 0 ;; esac
-echo "refusal did not name the apostrophe: $OUT"
-exit 1
+DIR="$(make_kit_project)"
+BODY="$(printf "python3 -c '\n# the hook's input isn't trusted\nprint(1)\n'\n")"
+refused "apostrophe" "$(content_payload "$DIR/hook.sh" "$BODY")"
