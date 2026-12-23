@@ -57,6 +57,10 @@ class Refusal(NamedTuple):
 Guard = Callable[[Call, Config], "Refusal | None"]
 
 
+class OutOfTimeError(Exception):
+    """The time limit passed. Not an OSError: code that looks for files takes those as answers."""
+
+
 def run_guard(job: str, guard: Guard) -> int:
     """Runs a guard on the call waiting on stdin and returns the exit code."""
     call, config = Call("", {}, "", ""), None
@@ -86,7 +90,7 @@ def run_guard(job: str, guard: Guard) -> int:
 
 
 def _out_of_time(*_: object) -> NoReturn:
-    raise TimeoutError(f"no verdict after {TIME_LIMIT_SECONDS} seconds")
+    raise OutOfTimeError(f"no verdict after {TIME_LIMIT_SECONDS} seconds")
 
 
 def read_call(payload: bytes) -> Call:

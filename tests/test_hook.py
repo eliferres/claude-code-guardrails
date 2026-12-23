@@ -6,6 +6,7 @@ import signal
 import stat
 import sys
 import time
+from contextlib import suppress
 from unittest import mock
 
 from claude_code_guardrails.config import Config
@@ -110,14 +111,16 @@ class FailureTest(ProjectCase):
         self.assertEqual(self.job("command-guard", stdin=b"not json").code, 2)
 
     def test_a_guard_that_runs_out_of_time_refuses(self) -> None:
-        def endless(_: Call, __: Config) -> Refusal | None:
+        def slow(_: Call, __: Config) -> Refusal | None:
             signal.setitimer(signal.ITIMER_REAL, 0.01)  # the alarm, without the wait
-            while True:
-                pass
+            for seconds in [0.05] * 60:
+                with suppress(OSError):  # as glob does for a folder it cannot read
+                    time.sleep(seconds)
+            return None
 
         with (
             mock.patch.object(sys, "stdin", mock.Mock(buffer=mock.Mock(read=lambda: b""))),
             mock.patch.object(sys, "stderr") as said,
         ):
-            self.assertEqual(run_guard("endless", endless), 2)
-        self.assertIn("TimeoutError: no verdict after 8 seconds", said.write.call_args[0][0])
+            self.assertEqual(run_guard("slow", slow), 2)
+        self.assertIn("OutOfTimeError: no verdict after 8 seconds", said.write.call_args[0][0])

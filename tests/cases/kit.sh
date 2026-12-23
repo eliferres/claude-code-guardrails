@@ -195,16 +195,10 @@ else bad "50 usage exit codes and --version" "usage $USAGE_RC, unknown job $UNKN
 rm -r "$P"
 
 # Claude Code reads any exit but 2 as allow, so a guard that crashes would
-# wave the call through. A rule whose pattern is not a regex crashes the guard.
+# wave the call through. A payload nested too deep to read crashes the guard.
 P="$(make_project)"
-python3 - "$P/guardrails.json" <<'PY'
-import json, sys
-path = sys.argv[1]
-config = json.load(open(path))
-config["command_guard"]["rules"][0]["pattern"] = "("
-json.dump(config, open(path, "w"), indent=2)
-PY
-STDOUT="$(bash_payload "ls" | GUARDRAILS_PROJECT_DIR="$P" bash "$CMD_GUARD" 2>"$P/stderr")"; RC=$?
+python3 -c 'print("{\"tool_input\": " * 100000)' > "$P/deep"
+STDOUT="$(GUARDRAILS_PROJECT_DIR="$P" bash "$CMD_GUARD" < "$P/deep" 2>"$P/stderr")"; RC=$?
 STDERR="$(cat "$P/stderr")"
 if [ "$RC" -eq 2 ] && [ -z "$STDOUT" ] && has "command-guard" "$STDERR" && has "error" "$STDERR" \
    && [ "$(printf '%s\n' "$STDERR" | wc -l | tr -d ' ')" -eq 1 ]; then
