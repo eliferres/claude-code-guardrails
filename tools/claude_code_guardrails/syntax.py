@@ -199,12 +199,9 @@ def _dash_c_problem(script: str, heredocs: list[tuple[Command, Heredoc]]) -> str
         )
         if end < 0 or inside or before.lstrip().startswith("#"):
             continue
-        body, glued = script[match.end() : end], script[end + 1 : end + 2]
+        body = script[match.end() : end]
         last_line = body.rsplit("\n", 1)[-1]
-        # A body that really ended here is followed by a space, a newline or an
-        # operator. A letter means the quote was an apostrophe inside a word; a
-        # comment on the last line means the quote sat inside that comment.
-        if glued.isalnum() or glued == "_" or re.search(r"#[^\n]*[A-Za-z]", last_line):
+        if _is_apostrophe(last_line, script[end + 1 :]):
             return (
                 f"line {_line_of(script, end)}: an apostrophe inside the single-quoted python3 -c "
                 "body ends the shell string early, so Python would run only up to "
@@ -218,6 +215,22 @@ def _dash_c_problem(script: str, heredocs: list[tuple[Command, Heredoc]]) -> str
                 f"compile ({error})"
             )
     return None
+
+
+def _is_apostrophe(before: str, after: str) -> bool:
+    """Whether the quote that ends a body for the shell is an apostrophe in the text of the body.
+
+    `before` is the line up to it. A body that really ends there is followed by a blank, a
+    newline or an operator, so a letter means an apostrophe inside a word. One after a word
+    (the users' files) can only stand in a comment. There the sentence goes on after it, or
+    the quote that was meant to end the body stands at the start of a later line.
+    """
+    if re.match(r"\w", after):
+        return True
+    in_comment = "#" in re.sub(r'"(?:\\.|[^"\\])*"', "", before)
+    between, closing, _ = after.partition("'")
+    goes_on = re.match(r"[ \t]+[A-Za-z]", between) or re.search(r"\n[ \t]*$", between)
+    return in_comment and bool(closing) and bool(goes_on)
 
 
 def _heredoc_problem(script: str, heredocs: list[tuple[Command, Heredoc]]) -> str | None:

@@ -113,6 +113,8 @@ class EmbeddedTest(ProblemCase):
             "a\npython -I -W ignore -c '\nx\n= 1\n'\n": "body opening at line 2",
             "python3 -c '\n# it isn't so\n'\n'": "line 2: an apostrophe inside",
             "python3 -c 'x = 1'st'2'\n": "line 1: an apostrophe inside",
+            "python3 -c '\n# the users' files aren't\nx = 1\n'\n": "line 2: an apostrophe",
+            "python3 -c '\n# for all users'\nx=1\n'\na 'b' # it's\n": "line 2: an apostrophe",
             "python3 - <<'EOF'\nx = (\nEOF\n": "heredoc EOF opening at line 1 does not compile",
             "a\npython3 <<'X'\nx = (\nX\n": "heredoc X opening at line 2",
             "python3 -u - <<-'X'\n\tx = 1\n\t\ty\n\tX\n": "no problem",
@@ -126,7 +128,10 @@ class EmbeddedTest(ProblemCase):
         for text in (
             "python3 -c 'x = 1'\n", "# python3 -c 'x = ('\n", "python3 tool.py <<'X'\nx = (\nX\n",
             "python3 <<X\nx = ($y\nX\n", "cat <<'X'\npython3 -c 'x = ('\nX\n",
-            "cat <<'X'\nx = (\nX\n", "python3 -c \"it's\"\n",
+            "cat <<'X'\nx = (\nX\n", "python3 -c \"it's\"\n", "python3 -c 'x = 1 # done'\n",
+            "python3 -c 'x = 1 # done' | awk '{print $1}'\n",
+            "python3 -c 'x = 1 # done'\n# it's\necho 'x' y\n",
+            "python3 -c 'print(\"#ffaa00\")' and 'more'\n",
         ):  # fmt: skip
             with self.subTest(text):
                 self.assert_parses("a.sh", text)
