@@ -90,7 +90,7 @@ def _displaced(path: str, config: Config) -> list[str]:
 
 def _takes_claims(path: str, config: Config) -> bool:
     """Whether a file can be claimed: it is inside the project and not exempt."""
-    root, exempt = project_dir(), config.section("claims").strings("exempt")
+    root, exempt = project_dir(), config.section("claims").paths("exempt")
     inside = bool(path) and folded(_claimed_path(path)).startswith(folded(root + os.sep))
     return inside and not matched_pattern(path, exempt, root)
 

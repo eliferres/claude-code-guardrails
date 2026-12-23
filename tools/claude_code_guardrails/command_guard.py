@@ -92,7 +92,7 @@ def guard(call: Call, config: Config) -> Refusal | None:
     section = config.section("command_guard")
     rules, allowlist = section.each("rules", Rule.read), section.each("allowlist", Allowed.read)
     return _broken_rule(reading, rules, allowlist) or _shell_write(
-        reading, config.section("file_lock").strings("protected")
+        reading, config.section("file_lock").paths("protected")
     )
 
 

@@ -49,9 +49,7 @@ def guard(call: Call, config: Config) -> Refusal | None:
     """Refuses a write to a protected file that no live token names."""
     section = config.section("file_lock")
     pattern = (
-        matched_pattern(call.path, section.strings("protected"), project_dir())
-        if call.path
-        else None
+        matched_pattern(call.path, section.paths("protected"), project_dir()) if call.path else None
     )
     if pattern is None:
         return None

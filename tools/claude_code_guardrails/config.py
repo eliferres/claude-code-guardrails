@@ -76,6 +76,10 @@ class Section:
         """The strings in a list, none when the config leaves it out."""
         return [text for _, text in self._items(key, str, "strings")]
 
+    def paths(self, key: str) -> list[str]:
+        """The path patterns in a list. A folder there stands for everything it holds."""
+        return [_as_pattern(text) for text in self.strings(key) if text]
+
     def entries(self, key: str) -> list[dict[str, Any]]:
         """The objects in a list, none when the config leaves it out."""
         return [entry for _, entry in self._items(key, dict, "objects")]
@@ -185,6 +189,13 @@ def state_dir() -> str:
     path = _folder_from(("GUARDRAILS_STATE_DIR",)) or os.path.join(project_dir(), ".guardrails")
     os.makedirs(path, exist_ok=True)
     return path
+
+
+def _as_pattern(text: str) -> str:
+    """A path from the config as the matching reads it: `./tools/` is `tools/*`."""
+    path = os.path.join(project_dir(), os.path.expanduser(text))
+    is_folder = text.endswith("/") or os.path.isdir(path)
+    return os.path.normpath(os.path.join(text, "*") if is_folder else text)
 
 
 def program_name() -> str:

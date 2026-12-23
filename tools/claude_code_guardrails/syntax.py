@@ -31,7 +31,7 @@ def guard(call: Call, config: Config) -> Refusal | None:
     """Refuses a write that would leave a shell or Python file that does not parse."""
     if not call.path or call.tool not in ("Write", "Edit", "MultiEdit"):
         return None
-    patterns = config.section("syntax_check").strings("paths")
+    patterns = config.section("syntax_check").paths("paths")
     if not matched_pattern(call.path, patterns, project_dir()):
         return None
     text = file_after(call)

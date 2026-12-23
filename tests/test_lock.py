@@ -26,6 +26,13 @@ class LockTest(ProjectCase):
         ran = self.hook("file-lock", "NotebookEdit", notebook_path="tools/a.ipynb")
         self.assertEqual(ran.code, 2)
 
+    def test_a_protected_folder_covers_what_is_in_it(self) -> None:
+        for listed in ("sub", "sub/", "./sub/"):
+            with self.subTest(listed):
+                self.configure({**self.config, "file_lock": {"protected": [listed]}})
+                self.assertEqual(self.attempt("sub/deep/n.txt").code, 2)
+                self.assertEqual(self.attempt("notes/n.txt").code, 0)
+
     def test_without_a_token_the_refusal_says_how_to_mint_one(self) -> None:
         said = self.attempt().err
         self.assertIn(f"{self.project}/rules/team.md is protected (it matches `rules/*.md`", said)

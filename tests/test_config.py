@@ -64,6 +64,16 @@ class SectionTest(ProjectCase):
         self.assertEqual(self.warning(lambda: section.strings("text"), ["a"]), "")
         self.assertEqual(self.warning(lambda: section.entries("object"), [{"b": 1}]), "")
 
+    def test_a_folder_among_the_paths_stands_for_what_it_holds(self) -> None:
+        for listed, read in {
+            "tools/": "tools/*", "tools": "tools/*", "./tools/": "tools/*", "./tools/*": "tools/*",
+            "sub//deep": "sub/deep/*", "not-there-yet/": "not-there-yet/*", "./": "*",
+            "rules/*.md": "rules/*.md", "guardrails.json": "guardrails.json", "~": "~/*",
+        }.items():  # fmt: skip
+            with self.subTest(listed):
+                section = Config({"x": {"paths": [listed, ""]}}).section("x")
+                self.assertEqual(section.paths("paths"), [read])
+
     def test_a_strict_config_raises_instead(self) -> None:
         config = Config({"x": {"n": "1", "l": [1]}, "y": [], "z": [{}]}, strict=True)
         for read, problem in (

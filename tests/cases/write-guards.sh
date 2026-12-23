@@ -189,6 +189,25 @@ if [ "$WINNERS" -eq 1 ]; then
 else bad "115 one session gets a file claimed by eight at once" "$WINNERS got it"; fi
 rm -r "$P"
 
+# The config may name a folder, with a slash after it or without one.
+P="$(make_project)"
+MISSED=""
+for LISTED in rules rules/ ./rules/; do
+  python3 - "$P/guardrails.json" "$LISTED" <<'PY'
+import json, sys
+config = json.load(open(sys.argv[1]))
+config["file_lock"]["protected"] = [sys.argv[2]]
+json.dump(config, open(sys.argv[1], "w"), indent=2)
+PY
+  write_payload "$P/rules/new.txt" | GUARDRAILS_PROJECT_DIR="$P" bash "$LOCK_GUARD" >/dev/null 2>&1
+  [ $? -eq 2 ] || MISSED="$MISSED a write with $LISTED;"
+  run_in "echo x > rules/new.txt" >/dev/null
+  [ $? -eq 2 ] || MISSED="$MISSED a redirect with $LISTED;"
+done
+if [ -z "$MISSED" ]; then ok "158 a protected folder covers every file in it, for both guards"
+else bad "158 a protected folder covers every file in it" "passed:$MISSED"; fi
+rm -r "$P"
+
 P="$(make_project)"
 SHARED="$P/notes/scratch.md"
 mkdir -p "$P/.guardrails"
