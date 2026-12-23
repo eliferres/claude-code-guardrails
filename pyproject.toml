@@ -41,8 +41,7 @@ select = [
     "RUF", "SIM", "UP", "W",
 ]
 ignore = [
-    "D105",    # what __enter__ or __exit__ does is in the class docstring
-    "D107",    # and so is what the constructor takes
+    "D107",    # what a constructor takes is in the class docstring
     "D401",    # a function is described by what it gives back, not by an order
     "D403",    # and a docstring may open with the name of a command, as `cp` does
     "PLR2004", # an exit code reads better as 2 than as a named constant
