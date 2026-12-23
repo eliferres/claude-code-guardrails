@@ -62,6 +62,13 @@ class TargetTest(WriteCase):
             "ln -s ../tools/a.sh notes/a", "cp -t notes tools/a.sh",
         )  # fmt: skip
 
+    def test_rsync_keeps_times_with_the_letter_that_names_a_folder_for_cp(self) -> None:
+        self.assert_hits(
+            "rsync -rt x/ tools/", "rsync -avt x tools/a.sh", "rsync --times x tools/a.sh",
+            "rsync --timeout=5 x tools/a.sh", "rsync -t x guardrails.json",
+        )  # fmt: skip
+        self.assert_passes("rsync -rt tools/ notes/", "rsync -at x notes/n.txt")
+
     def test_moves_and_deletes(self) -> None:
         for text, removes in {
             "mv x tools/a.sh": False, "mv tools/a.sh x": True, "mv -t notes tools/a.sh": True,

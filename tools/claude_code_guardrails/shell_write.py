@@ -202,7 +202,7 @@ def _copied(name: str, args: list[str | None]) -> Iterator[_Target]:
     takes_value = _COPY_VALUES.get(name, _NOTHING)
     pairs = zip(["", *args], args)
     folder, rest = _target_folder(
-        [arg for before, arg in pairs if not takes_value.fullmatch(before or "")]
+        name, [arg for before, arg in pairs if not takes_value.fullmatch(before or "")]
     )
     operands = _operands(rest)
     if folder is None and operands:
@@ -215,9 +215,9 @@ def _copied(name: str, args: list[str | None]) -> Iterator[_Target]:
         yield _Target(os.path.join(folder, copy))
 
 
-def _target_folder(args: list[str | None]) -> tuple[str | None, list[str | None]]:
+def _target_folder(name: str, args: list[str | None]) -> tuple[str | None, list[str | None]]:
     """The folder a -t or --target-directory names, and the other arguments."""
-    for place, arg in enumerate(args):
+    for place, arg in enumerate(args if name != "rsync" else []):  # its -t keeps the times
         match = re.fullmatch(r"-[A-Za-z]*?t(.*)|--t[a-z-]*(?:=(.*))?", arg or "", re.DOTALL)
         if match:
             value = match.group(1) or match.group(2)
@@ -228,7 +228,7 @@ def _target_folder(args: list[str | None]) -> tuple[str | None, list[str | None]
 
 
 def _moved(name: str, args: list[str | None]) -> Iterator[_Target]:
-    folder, rest = _target_folder(args)
+    folder, rest = _target_folder(name, args)
     operands = _operands(rest)
     yield from (_Target(arg, removes=True) for arg in operands[: None if folder else -1] if arg)
     yield from _copied(name, args)

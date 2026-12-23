@@ -196,6 +196,15 @@ refuses "145 that holds for every option of rsync, and for the backup suffix of 
   "cp x guardrails.json -S .bak" \
   "ln x guardrails.json --suffix .bak"
 
+# To cp a -t names the folder to copy into. To rsync it says to keep the times.
+refuses "150 rsync into a protected folder is refused with -t too" \
+  "rsync -rt notes/team-rules.md rules/" \
+  "rsync -avt notes/scratch.md guardrails.json" \
+  "rsync --timeout=5 notes/scratch.md guardrails.json"
+allows "151 rsync -t out of a protected folder passes" \
+  "rsync -rt rules/ notes/" \
+  "rsync -t guardrails.json notes/"
+
 rm -r "$P"
 
 finish
