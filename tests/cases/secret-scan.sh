@@ -134,6 +134,15 @@ OUT2="$(push)"; RC2=$?
 if [ "$RC" -eq 1 ] && has "dump.sql" "$OUT" && [ "$RC2" -eq 1 ] && has "b.txt" "$OUT2"; then
   ok "140 a key is found in a file git takes for binary, and in a commit git replace hides"
 else bad "140 binary files and replaced commits are scanned" "exit $RC/$RC2: $OUT $OUT2"; fi
+
+# Since October 2026 the token of a GitHub app, Actions' own included, has a JWT in it.
+gitq reset -q --hard HEAD~1
+APP_TOKEN="gh""s_123456_eyJ""$(printf 'aB3_%.0s' {1..20}).eyJ$(printf 'cD4-%.0s' {1..60})"
+printf 'run with %s\n' "$APP_TOKEN" > "$G/work/notes.md"; commit notes.md "add notes"
+OUT="$(push)"; RC=$?
+if [ "$RC" -eq 1 ] && has "notes.md  (github-token" "$OUT"; then
+  ok "149 the new form of a GitHub app token is found"
+else bad "149 the new form of a GitHub app token is found" "exit $RC: $OUT"; fi
 rm -r "$G"
 
 finish

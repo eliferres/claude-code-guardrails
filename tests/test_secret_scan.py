@@ -38,6 +38,11 @@ class ShapeTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(secret_shape(f"x {key} y"), name)
 
+    def test_both_forms_of_an_app_token_are_known(self) -> None:
+        for token in ("aB3" * 12, "123456_" + "eyJ" + "aB3_-" * 20 + ".eyJ" + "aB3_-" * 60):
+            self.assertEqual(secret_shape("gh" + f"s_{token}"), "github-token")
+        self.assertIsNone(secret_shape("ghs_2_columns_and_a_long_name_for_a_variable_of_mine"))
+
     def test_a_name_that_says_secret_with_a_value_like_a_key(self) -> None:
         value = "Zx81Qm42" + "Lp07Rt55Vw"
         for line in (

@@ -19,7 +19,10 @@ SECRET_SHAPES = [
     ("aws-access-key", re.compile(r"\b(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}\b")),
     (
         "github-token",
-        re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b"),
+        re.compile(
+            r"\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b"
+            r"|\bghs_[0-9]+_eyJ[A-Za-z0-9_-]{10,}"  # an app's, with a JWT in it
+        ),
     ),
     ("gitlab-token", re.compile(r"\bglpat-[A-Za-z0-9_-]{20}\b")),
     ("slack-token", re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}")),
