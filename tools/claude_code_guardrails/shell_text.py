@@ -12,15 +12,8 @@ import re
 import shlex
 from collections.abc import Iterable
 
-from .shell_commands import (
-    LAUNCHERS,
-    Program,
-    code_words,
-    handed_scripts,
-    is_interpreter,
-    program_of,
-    script_text,
-)
+from .shell_commands import Program, program_of
+from .shell_handed import LAUNCHERS, code_words, handed_scripts, is_interpreter, script_text
 from .shell_options import git_arguments, rm_arguments
 from .shell_tree import Command, Compound, Pipeline, Script, Simple, Word, scripts_of
 from .shell_words import SUBSTITUTION, UnreadableError, plain

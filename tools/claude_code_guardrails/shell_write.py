@@ -13,12 +13,11 @@ from collections.abc import Callable, Iterator
 from typing import NamedTuple
 
 from .path_rules import in_temp, is_pattern, matched_pattern, path_matches, temp_roots
-from .shell_folders import Placed, Shell, expand, wildcard_matches
+from .shell_folders import Placed
+from .shell_state import Shell, expand, wildcard_matches
 from .shell_tree import Word
-from .shell_words import brace_expansions, glob_matches, is_glob, plain, quote
+from .shell_words import UNKNOWN, brace_expansions, glob_matches, is_glob, plain, quote
 
-# The name a file gets when a command names it through something not known here.
-_UNKNOWN_NAME = "\ufffd"
 # Wrappers that change neither what rm deletes nor where: not xargs, not env -C.
 _HARMLESS_WRAPPERS = {"-", "command", "env", "nice", "noglob", "nohup", "sudo", "time"}
 # The letters whose value is a script to run, and those whose value ends the cluster.
@@ -183,7 +182,7 @@ def _copied(_: str, args: list[str | None]) -> Iterator[_Target]:
         return
     yield _Target(folder)
     for source in operands:
-        name = os.path.basename(source.rstrip("/")) if source else _UNKNOWN_NAME
+        name = os.path.basename(source.rstrip("/")) if source else UNKNOWN
         yield _Target(os.path.join(folder, name))
 
 

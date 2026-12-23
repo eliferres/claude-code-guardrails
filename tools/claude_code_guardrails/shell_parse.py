@@ -13,7 +13,7 @@ import re
 from contextlib import suppress
 
 from .shell_tree import Command, Compound, Heredoc, Line, Pipeline, Redirect, Script, Simple, Word
-from .shell_words import UnreadableError, brace_expansions, clean, plain, quote
+from .shell_words import UnreadableError, ansi_c, brace_expansions, clean, plain, quote
 
 DEEPEST = 60
 MOST_ALIASES = 200
@@ -32,11 +32,6 @@ _NO_ARGUMENTS = re.compile(r"[ \t]*\([ \t]*\)")
 _COPROCESS_NAME = re.compile(r"[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]+(?=[{(])")
 _BACKTICKS = re.compile(r"`([^`\\]*(?:\\.[^`\\]*)*)`", re.DOTALL)
 _ANSI_C = re.compile(r"\$'([^'\\]*(?:\\.[^'\\]*)*)'", re.DOTALL)
-_ANSI_C_ESCAPE = re.compile(
-    r"\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})|c(.)|(.))",
-    re.DOTALL,
-)
-_ANSI_C_NAMED = dict(zip("abeEfnrtv", "\a\b\x1b\x1b\f\n\r\t\v"))
 _IN_BRACKETS = re.compile(r"'[^']*'|\"[^\"\\]*(?:\\.[^\"\\]*)*\"|\\.|[()]", re.DOTALL)
 
 # What a run of plain text stops at inside "...", a heredoc body and ${...}, by
@@ -454,7 +449,7 @@ class _Reader:
         if match is None:
             raise UnreadableError("unclosed $' quote")
         self.at = match.end()
-        return quote(clean(_ANSI_C_ESCAPE.sub(_ansi_c_character, match.group(1))))
+        return quote(ansi_c(match.group(1)))
 
     def _backtick(self, scripts: list[Script], quoted: bool = False) -> str:
         match = _BACKTICKS.match(self.text, self.at)
@@ -677,15 +672,3 @@ def _opens_glued_group(word: Word) -> bool:
     """zsh reads `{rm -r x}` as a group. {} is a word, and {a,b} is a brace list."""
     text = word.text
     return text.startswith("{") and not text.startswith("{}") and brace_expansions(text) == [text]
-
-
-def _ansi_c_character(match: re.Match[str]) -> str:
-    """What one backslash escape of a $'...' string stands for."""
-    *numbers, control, single = match.groups()
-    if control:
-        return chr(ord(control.upper()) & 0x1F)
-    if single:
-        return _ANSI_C_NAMED.get(single, single if single in "\\'\"?" else match.group())
-    digits = next(number for number in numbers if number)
-    value = int(digits, 8 if numbers[3] else 16)
-    return chr(value) if value < 0xD800 or 0xDFFF < value < 0x110000 else "\ufffd"

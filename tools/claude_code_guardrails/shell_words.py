@@ -27,6 +27,14 @@ _IN_GLOB = {
 }
 
 SUBSTITUTION = re.compile(r"([$<>=]?)\(([0-9]+)\)")
+# Stands for text that only running the command would show.
+UNKNOWN = "\ufffd"
+
+_ANSI_C_ESCAPE = re.compile(
+    r"\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})|c(.)|(.))",
+    re.DOTALL,
+)
+_ANSI_C_NAMED = dict(zip("abeEfnrtv", "\a\b\x1b\x1b\f\n\r\t\v"))
 
 # More words than this from one brace list is a command built to hide something.
 BRACE_LIMIT = 1024
@@ -58,6 +66,23 @@ def plain(text: str) -> str:
 def as_value(text: str) -> str:
     """A variable's value as an unquoted $name gives it: its wildcards are live again."""
     return text.translate(_LIVE_WILDCARDS)
+
+
+def ansi_c(text: str) -> str:
+    """What the inside of a $'...' string stands for once its escapes are read."""
+    return clean(_ANSI_C_ESCAPE.sub(_ansi_c_character, text))
+
+
+def _ansi_c_character(match: re.Match[str]) -> str:
+    """What one backslash escape of a $'...' string stands for."""
+    *numbers, control, single = match.groups()
+    if control:
+        return chr(ord(control.upper()) & 0x1F)
+    if single:
+        return _ANSI_C_NAMED.get(single, single if single in "\\'\"?" else match.group())
+    digits = next(number for number in numbers if number)
+    value = int(digits, 8 if numbers[3] else 16)
+    return chr(value) if value < 0xD800 or 0xDFFF < value < 0x110000 else "\ufffd"
 
 
 def is_glob(text: str) -> bool:
