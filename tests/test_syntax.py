@@ -92,15 +92,18 @@ class PythonTest(ProblemCase):
                 self.assert_parses("a.py", text)
 
     def test_a_newer_python_on_the_machine_has_the_last_word(self) -> None:
-        for says, newer in (("yes", "exit 0"), ("no", "exit 1")):
-            python = self.write(f"{says}/python3", f"#!/bin/sh\n{newer}\n")
+        accepts = self.write("yes/python3", "#!/bin/sh\nexit 0\n")
+        refuses = self.write("no/python3", "#!/bin/sh\nexit 1\n")
+        for python in (accepts, refuses):
             python.chmod(0o755)
+        for found, parses in ((str(accepts), True), (str(refuses), False), (None, False)):
             with (
-                mock.patch("shutil.which", return_value=str(python)),
+                self.subTest(found),
+                mock.patch("shutil.which", return_value=found),
                 mock.patch.object(sys, "version_info", mock.Mock(minor=9)),
             ):
                 problem = syntax_problem("a.py", "syntax of the future\n")
-            self.assertEqual(problem is None, says == "yes")
+                self.assertEqual(problem is None, parses)
 
 
 class EmbeddedTest(ProblemCase):
