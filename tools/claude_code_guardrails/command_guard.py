@@ -97,8 +97,13 @@ def guard(call: Call, config: Config) -> Refusal | None:
 
 
 def _broken_rule(reading: _Reading, rules: list[Rule], allowlist: list[Allowed]) -> Refusal | None:
-    texts = _rule_texts(reading, rules)
+    ruled = frozenset(name for rule in rules for name in rule.commands)
+    texts_for = {  # a rule for any command also reads what the others leave out
+        named: _rule_texts(reading, ruled if named else None)
+        for named in {bool(rule.commands) for rule in rules}
+    }
     for rule in rules:
+        texts = texts_for[bool(rule.commands)]
         blocks = rule.blocks
         if not any(re.search(rule.pattern, text) for text in texts or [reading.flat]):
             if texts or (rule.commands and not _may_run(reading.command, rule.commands)):
@@ -135,13 +140,10 @@ def _may_run(command: str, names: Iterable[str]) -> bool:
     return bool(re.search(rf"(?i)\b(?:{named})\b", re.sub(r"[\\'\"]", "", command)))
 
 
-def _rule_texts(reading: _Reading, rules: list[Rule]) -> list[str]:
+def _rule_texts(reading: _Reading, ruled: frozenset[str] | None) -> list[str]:
     """What the patterns are matched against; nothing for a command that cannot be read."""
-    if reading.problem:
-        return []
-    ruled = frozenset(name for rule in rules for name in rule.commands)
     try:
-        return rule_texts(reading.script, None if any(not r.commands for r in rules) else ruled)
+        return [] if reading.problem else rule_texts(reading.script, ruled)
     except UnreadableError:
         return []
 

@@ -130,6 +130,17 @@ class CustomConfigTest(CommandGuardCase):
         self.assertEqual(self.rule("tool --force"), "mine")
         self.assertEqual(self.rule("other --force"), "")
 
+    def test_a_rule_for_any_command_does_not_change_what_the_others_read(self) -> None:
+        self.rules({"id": "any", "pattern": r"approve\.sh"}, {"pattern": r"\brm\s+-fr"})
+        for command, rule in {
+            "cat approve.sh": "any",
+            "git commit -m 'about approve.sh'": "any",
+            "git commit -m 'about rm -rf x'": "",
+            "rm -rf x": "mine",
+        }.items():
+            with self.subTest(command):
+                self.assertEqual(self.rule(command), rule)
+
     def test_a_rule_that_may_cover_any_command_refuses_what_cannot_be_read(self) -> None:
         self.rules({"pattern": "(?i)drop"})
         self.assertEqual(self.rule(f"ls {UNREADABLE}"), "mine")

@@ -222,6 +222,28 @@ set_rule_pattern '\bsudo\b'
 refuses "98 a rule about a wrapper itself still sees it" \
   "sudo ls" \
   "echo x | sudo tee /etc/hosts"
+rm -r "$P"
+
+# A rule whose pattern opens with no command covers them all, and reads what they print
+# or record as well. The README has one, against an agent that approves its own change.
+P="$(make_project)"
+python3 - "$P/guardrails.json" <<'PY'
+import json, sys
+config = json.load(open(sys.argv[1]))
+config["command_guard"]["rules"].append({
+    "id": "lock-approve",
+    "pattern": r"\block-approve\.sh\b|\bclaude[-_]code[-_]guardrails\b.*\block-approve\b",
+    "blocks": "an agent approving its own change",
+    "instead": "ask, and let a person run it in a terminal of their own",
+})
+json.dump(config, open(sys.argv[1], "w"), indent=2)
+PY
+refuses "156 a rule for any command sees it wherever the name stands" \
+  "bash tools/lock-approve.sh change-1" \
+  "cat tools/lock-approve.sh"
+allows "157 and the other rules still leave quoted text alone" \
+  "git commit -m 'never rm -rf a tree'" \
+  "echo 'git push --force origin main'"
 
 rm -r "$P"
 
