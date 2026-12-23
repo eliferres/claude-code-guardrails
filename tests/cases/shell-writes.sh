@@ -205,6 +205,12 @@ allows "151 rsync -t out of a protected folder passes" \
   "rsync -rt rules/ notes/" \
   "rsync -t guardrails.json notes/"
 
+# GNU's cp and install take a backup suffix after -S. On macOS the next word is a file.
+refuses "152 cp -S and install -S are read as either system reads them" \
+  "cp -S notes/scratch.md guardrails.json" \
+  "cp -S .bak notes/scratch.md guardrails.json" \
+  "install -S notes/scratch.md guardrails.json"
+
 rm -r "$P"
 
 finish

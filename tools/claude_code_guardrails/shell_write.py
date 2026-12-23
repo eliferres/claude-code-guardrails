@@ -41,7 +41,11 @@ _COPY_VALUES = {
         r"|write-batch|zc|zl|zt)"
     ),
 }
-_NOTHING = re.compile(r"(?!)")
+# macOS's cp and install have a -S too, and theirs takes no value.
+_COPY_VALUES_ON_MACOS = {
+    "cp": re.compile(r"(?!)"),
+    "install": re.compile(r"-[A-Za-z]*[Bfgmo]"),
+}
 _OUTPUT_OPTIONS = {
     "curl": ("o", "--output"),
     "sort": ("o", "--output"),
@@ -198,12 +202,17 @@ def _disk_dump(_: str, args: list[str | None]) -> Iterator[_Target]:
 
 
 def _copied(name: str, args: list[str | None]) -> Iterator[_Target]:
-    """cp and the like: into a folder every source keeps its own name."""
-    takes_value = _COPY_VALUES.get(name, _NOTHING)
-    pairs = zip(["", *args], args)
-    folder, rest = _target_folder(
-        name, [arg for before, arg in pairs if not takes_value.fullmatch(before or "")]
-    )
+    """cp and the like, with their options read as each system reads them."""
+    for table in (_COPY_VALUES, _COPY_VALUES_ON_MACOS):
+        if name in table:
+            pairs = zip(["", *args], args)
+            rest = [arg for before, arg in pairs if not table[name].fullmatch(before or "")]
+            yield from _copies(name, rest)
+
+
+def _copies(name: str, args: list[str | None]) -> Iterator[_Target]:
+    """What a copy writes: into a folder every source keeps its own name."""
+    folder, rest = _target_folder(name, args)
     operands = _operands(rest)
     if folder is None and operands:
         folder = operands.pop() if len(operands) > 1 else "."

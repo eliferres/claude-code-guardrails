@@ -69,6 +69,14 @@ class TargetTest(WriteCase):
         )  # fmt: skip
         self.assert_passes("rsync -rt tools/ notes/", "rsync -at x notes/n.txt")
 
+    def test_a_backup_suffix_is_a_value_for_gnu_and_none_for_macos(self) -> None:
+        self.assert_hits(
+            "cp -S x tools/a.sh", "cp -pS x tools/a.sh", "install -S x tools/a.sh",
+            "install -S -m 755 x tools/a.sh", "cp -S .b x tools/a.sh", "cp x tools/a.sh -S .b",
+            "install x tools/a.sh -S .b",
+        )  # fmt: skip
+        self.assert_passes("cp -S .b tools/a.sh notes", "install -S .b tools/a.sh notes")
+
     def test_moves_and_deletes(self) -> None:
         for text, removes in {
             "mv x tools/a.sh": False, "mv tools/a.sh x": True, "mv -t notes tools/a.sh": True,
