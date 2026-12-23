@@ -32,7 +32,8 @@ _NO_ARGUMENTS = re.compile(r"[ \t]*\([ \t]*\)")
 _COPROCESS_NAME = re.compile(r"[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]+(?=[{(])")
 _BACKTICKS = re.compile(r"`([^`\\]*(?:\\.[^`\\]*)*)`", re.DOTALL)
 _ANSI_C = re.compile(r"\$'([^'\\]*(?:\\.[^'\\]*)*)'", re.DOTALL)
-_IN_BRACKETS = re.compile(r"'[^']*'|\"[^\"\\]*(?:\\.[^\"\\]*)*\"|\\.|[()]", re.DOTALL)
+_IN_BRACKETS = re.compile(r"'[^']*'|\"[^\"\\]*(?:\\.[^\"\\]*)*\"|\\.|[()\[\]]", re.DOTALL)
+_SUBSCRIPT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\[")
 
 # What a run of plain text stops at inside "...", a heredoc body and ${...}, by
 # the character that ends each, and what a backslash there still escapes.
@@ -158,7 +159,7 @@ class _Reader:
         if self.text.startswith("(", self.at):
             return self._parenthesis(redirects)
         start = self.at
-        word = self._word()
+        word = self._word(assigns=True)
         if word is None or (word.bare and word.text in _CLOSERS):
             self.at = start
             return Simple((), redirects) if redirects else None
@@ -186,7 +187,7 @@ class _Reader:
                 found.append(redirect)
                 continue
             start = self.at
-            word = self._word()
+            word = self._word(assigning)
             if word is None:
                 break
             if self._closes_group(word.text):
@@ -395,11 +396,14 @@ class _Reader:
 
     # Words.
 
-    def _word(self) -> Word | None:
-        """The word that starts here, or None at an operator, a blank or the end."""
+    def _word(self, assigns: bool = False) -> Word | None:
+        """The word that starts here, or None at an operator, a blank or the end.
+
+        One that `assigns` stands where the shell takes `name=value` as an assignment.
+        """
         start = self.at
-        parts: list[str] = []
         scripts: list[Script] = []
+        parts = [self._subscript(scripts)] if assigns else []
         while self.at < len(self.text):
             run = _RUN.match(self.text, self.at)
             if run:
@@ -415,6 +419,32 @@ class _Reader:
             return None
         text = "".join(parts)
         return Word(text, tuple(scripts), self.text[start : self.at] == text)
+
+    def _subscript(self, scripts: list[Script]) -> str:
+        """`a[1 << 2]` of an assignment, or nothing where it holds no blank and no operator.
+
+        bash takes those as text up to the closing bracket. zsh ends the word there and
+        runs what follows, so the inside is a script of this word as well.
+        """
+        opening = _SUBSCRIPT.match(self.text, self.at)
+        end = self._closing(opening.end(), "[]") if opening else 0
+        inside = self._inner(self.text[self.at : end])
+        inside._word()
+        if opening is None or inside.at == len(inside.text):
+            return ""
+        text = self.text[opening.end() : end - 1]
+        scripts.append(self._inner(text).whole())
+        self.at = end
+        return opening.group() + quote(text) + "]"
+
+    def _closing(self, start: int, pair: str) -> int:
+        """The place after what closes a bracket opened before `start`, or 0 if nothing does."""
+        still_open = 1
+        for match in _IN_BRACKETS.finditer(self.text, start):
+            still_open += {pair[0]: 1, pair[1]: -1}.get(match.group(), 0)
+            if not still_open:
+                return match.end()
+        return 0
 
     def _single(self, _: list[Script]) -> str:
         end = self.text.find("'", self.at + 1)
@@ -546,19 +576,13 @@ class _Reader:
     def _arithmetic_end(self) -> int:
         """The place after the )) that closes the (( here, or 0 where there is none.
 
-        `((a); b)` opens two brackets and is no arithmetic: the inner one closes
-        before the outer one does.
+        `((a); (b))` opens two brackets and is no arithmetic: the one that closes the
+        inner one is not followed at once by another.
         """
         if not self.text.startswith("((", self.at):
             return 0
-        open_brackets, inner_end = 0, 0
-        for match in _IN_BRACKETS.finditer(self.text, self.at):
-            open_brackets += {"(": 1, ")": -1}.get(match.group(), 0)
-            if open_brackets == 1 and match.group() == ")":
-                inner_end = match.end()
-            if open_brackets == 0:
-                return match.end() if match.start() == inner_end else 0
-        return 0
+        end = self._closing(self.at + 2, "()")
+        return end + 1 if end and self.text.startswith(")", end) else 0
 
     def _arithmetic(self, end: int, scripts: list[Script] | None = None) -> Word:
         found = [] if scripts is None else scripts

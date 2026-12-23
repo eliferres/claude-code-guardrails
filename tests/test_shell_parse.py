@@ -52,6 +52,20 @@ class WordTest(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(words(text), [read])
 
+    def test_a_subscript_is_one_word_and_a_script_too(self) -> None:
+        for text, read in {
+            "a[1 << 2]=3 b\nc": "b ; ( 1 << 2 ) ; c",
+            "a[1|2]+=3 b": "b ; ( 1 | 2 )",
+            "x=1 a[i;b]=2 c": "c ; ( i ; b )",
+            "a[x<<2]\nb": "'a[x<<2]' ; ( x << 2 ) ; b",
+            "a[$(b c)]=1 d": "d ; ( b c )",
+            "a[1]=2 b": "b",
+            "x a[1|b": "x 'a[1' | b",
+            "a[1|b": "'a[1' | b",
+        }.items():
+            with self.subTest(text):
+                self.assertEqual(spelled(text), read)
+
     def test_an_expansion_keeps_its_name_and_its_scripts(self) -> None:
         for text, read in {
             'x $a "$b" ${c:-$(d)} $1': "x '$a' '$b' '${c:-$(...)}' '$1' ; ( d )",
@@ -108,6 +122,8 @@ class GrammarTest(unittest.TestCase):
                 "(a; b) 2> c": "( a ; b ; ) > c",
                 "((x = 1 << 2)) && a": "(( '((x = 1 << 2))' && a",
                 "((a); b)": "( ( a ; ) ; b ; )",
+                "((a); (b))": "( ( a ; ) ; ( b ; ) ; )",
+                "echo $((a); (b))": "echo '$(...)' ; ( ( a ; ) ; ( b ; ) )",
                 "[[ a < b && (c || d) ]] && e": "[[ a b c d ]] && e",
             }
         )
