@@ -29,6 +29,7 @@ class ProgramTest(unittest.TestCase):
             "/usr/bin/env --split-string rm x", "timeout -k 5 10 rm x", "timeout --signal=9 1 rm x",
             "nice -n 5 rm x", "nohup nice rm x", "xargs -n 1 -I{} rm x", "/usr/bin/time -o l rm x",
             "stdbuf -oL rm x", "busybox rm x", "noglob rm x", "- rm x", "=rm x", "\\rm x", "RM x",
+            "xcrun -sdk macosx rm x", "xcrun --sdk macosx -f rm x", "lockf -k -t 5 l rm x",
         ):  # fmt: skip
             with self.subTest(text):
                 read = program(text)
@@ -43,9 +44,19 @@ class ProgramTest(unittest.TestCase):
         for text, here in {
             "cd x": True, "builtin cd x": True, "command cd x": True, "nocorrect cd x": True,
             "env cd x": False, "command env cd x": False, "sudo command cd x": False,
+            "/usr/bin/cd x": False, "/usr/bin/command cd x": False, "command /usr/bin/cd x": False,
         }.items():  # fmt: skip
             with self.subTest(text):
                 self.assertEqual(program(text).in_shell, here)
+
+    def test_a_wrapper_may_start_the_command_in_another_folder(self) -> None:
+        for text, moved in {
+            "env -C a rm x": True, "env -iC a rm x": True, "env --chdir=a rm x": True,
+            "sudo -D a rm x": True, "sudo --chdir a nice rm x": True, "env -i rm x": False,
+            "sudo -C 3 rm x": False, "timeout 5 rm -C x": False, "doas -C a rm x": False,
+        }.items():  # fmt: skip
+            with self.subTest(text):
+                self.assertEqual(program(text).moved, moved)
 
     def test_a_command_word_that_is_a_glob_is_what_it_matches(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

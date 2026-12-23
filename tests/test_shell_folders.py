@@ -54,12 +54,21 @@ class MoveTest(FolderCase):
                 "cd sub; cd tools; here": "sub",  # there is no sub/tools, so that cd fails
                 "cd sub; cd -; here": ".",
                 "cd sub; cd $OLDPWD; here": ".",
+                "PWD=/; cd sub; here": "sub",
+                "PWD=/; cd $PWD; here": os.path.relpath("/", self.project),
+                "cd sub; OLDPWD=../tools; cd -; here": ". tools",  # zsh goes back, bash does not
+                f"PWD={self.project}/tools; cd sub; cd -; here": ". tools",
+                "cd sub; pushd deep; PWD=/; popd; here": "sub",
                 "cd; here": "../home",
                 "cd ~; here": "../home",
                 "cd sub >/dev/null; here": "sub",
                 "cd /; here": os.path.relpath("/", self.project),
             }
         )
+
+    def test_a_folder_that_may_not_be_entered_is_not(self) -> None:
+        (self.project / "closed").mkdir(mode=0o600)
+        self.assert_runs_in({"cd closed; here": "."})
 
     def test_a_cd_that_cannot_be_read_loses_the_folder(self) -> None:
         for text in (
@@ -89,6 +98,17 @@ class MoveTest(FolderCase):
         deep = "".join(f"pushd {self.project}; " for _ in range(9)) + "popd; " * 9
         self.assertIn(LOST, self.folders(deep + "here"))
 
+    def test_the_way_back_from_an_unknown_folder_is_known(self) -> None:
+        self.assert_runs_in(
+            {
+                "cd $X && cd - && here": ".",
+                "cd $X && cd $OLDPWD && here": ".",
+                "cd $X; cd -; here": f". {LOST}",  # the first cd may have failed
+                "pushd $X; popd; here": ".",
+                "pushd $X && pushd sub; popd; popd; here": ".",
+            }
+        )
+
     def test_a_folder_made_moved_or_removed_on_the_way(self) -> None:
         self.assert_runs_in(
             {
@@ -115,6 +135,7 @@ class JoiningTest(FolderCase):
                 "a || cd sub && here": ". sub",
                 "! cd sub || here": "sub",
                 "cd nowhere || exit; here": "",
+                "exit 1 2; here": ".",  # too many arguments, so it does not exit
                 "a > x || cd sub; here": ". sub",
             }
         )
@@ -134,7 +155,63 @@ class JoiningTest(FolderCase):
                 "env cd sub; here": ".",
                 "command cd sub; here": ". sub",  # bash moves, zsh does not
                 "eval cd sub; here": "sub",
+                "eval 'cd sub; a'; here": ". sub",  # a shell that cannot read it all stays
+                "eval 'cd sub; a' && here": "sub",
+                "source <(echo cd sub); here": "sub",
                 "bash -c 'cd sub; here'": "sub",
+            }
+        )
+
+
+class OneShellTest(FolderCase):
+    def test_a_move_only_one_of_the_shells_makes_is_both(self) -> None:
+        self.assert_runs_in(
+            {
+                "time cd sub; here": ". sub",
+                "case a in a) time cd sub;; esac; here": ". sub",  # bash looks for a program
+                "a | time cd sub; here": ". sub",  # zsh moves, bash looks for a program
+                "command cd sub; here": ". sub",  # and here it is the reverse
+                "command eval cd sub; here": ". sub",
+                "/usr/bin/cd sub; here": ".",
+                "/usr/bin/command cd sub; here": ".",
+            }
+        )
+
+    def test_a_program_started_in_another_folder_is_somewhere(self) -> None:
+        self.assert_runs_in(
+            {
+                "env -C sub sh -c here": LOST,
+                "sudo --chdir=sub sh -c here": LOST,
+                "env -C sub a; here": ".",
+            }
+        )
+
+
+class ChildTest(FolderCase):
+    def test_a_child_has_only_what_is_exported(self) -> None:
+        self.assert_runs_in(
+            {
+                "V=sub; bash -c 'cd ./$V; here'": ". sub",
+                "export V=sub; bash -c 'cd ./$V; here'": "sub",
+                "V=sub; export V; bash -c 'cd ./$V; here'": "sub",
+                "declare -x V=sub; bash -c 'cd ./$V; here'": "sub",
+                "V=sub bash -c 'cd ./$V; here'": "sub",
+                "HOME=/; bash -c 'cd; here'": os.path.relpath("/", self.project),
+                "cd() { :; }; bash -c 'cd sub; here'": ". sub",
+            }
+        )
+
+    def test_a_trap_runs_where_its_shell_ends(self) -> None:
+        self.assert_runs_in(
+            {
+                "trap here EXIT; cd sub": ". sub",
+                "trap here EXIT; if a; then cd sub; exit; fi; cd tools": ". sub tools",
+                "(trap here EXIT; cd sub); cd tools": ". sub",
+                "bash -c 'trap here EXIT; cd sub'; cd tools": ". sub",
+                "f() { trap 'cd sub' EXIT; }; f; here": ". sub",  # zsh runs it as f returns
+                "f() { trap 'cd sub' EXIT; }; here": ".",
+                "f() { trap 'cd ..' EXIT; }; cd sub/deep; f; f; here": ". sub sub/deep",
+                "trap 'trap here EXIT' EXIT; cd sub": ". sub",
             }
         )
 
@@ -167,6 +244,7 @@ class CompoundTest(FolderCase):
                 "for x in s*; do cd $x; done; here": "sub",
                 'for x in s* t*/; do cd "$x"; here; cd ..; done': "sub tools",
                 "for x in $X s*; do cd $x; done; here": f". {LOST} sub",
+                "for x in *.none; do exit; done; here": ".",  # with nullglob it never runs
                 "X=; for x in $X; do cd sub; done; here": ". sub",
                 "for x in; do cd sub; done; here": ". sub",
                 "if a; then cd sub; fi; for x in */; do cd $x; here; cd ..; done": (
@@ -192,6 +270,16 @@ class CompoundTest(FolderCase):
             }
         )
 
+    def test_a_longer_loop_still_keeps_the_shape_of_its_names(self) -> None:
+        names = " ".join(f"a{number}/b" for number in range(MOST_VALUES))
+        for words, texts in {
+            f"{{1..{MOST_VALUES}}} -5 tools/a.sh x $V": {"[0-9-]*", "tools/*", "*", None},
+            f"{names} c": {"*"},
+        }.items():
+            placed = placed_commands(parse(f"for x in {words}; do here $x; done"), "/")
+            found = {expand(placed[-1].program.args[0], shell) for shell in placed[-1].shells}
+            self.assertEqual(found, texts)
+
     def test_a_loop_over_many_files_keeps_the_glob(self) -> None:
         for number in range(MOST_VALUES + 1):
             (self.project / f"many-{number}").touch()
@@ -215,6 +303,10 @@ class CompoundTest(FolderCase):
                 "f() { cd sub; return; }; f; here": "sub",
                 "f() { here; }; cd sub; f": ". sub",
                 "cd() { :; }; cd sub; here": ".",
+                "cd() { :; }; builtin cd sub; here": "sub",
+                "cd() { :; }; command cd sub; here": ". sub",
+                "cd() { :; }; noglob cd sub; here": ".",
+                "f() { cd sub; }; a | time f; here": ". sub",
                 "() { cd sub; }; here": "sub",
                 "return; here": ".",
                 "if a; then f() { cd sub; }; fi; f; here": ". sub",

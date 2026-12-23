@@ -34,6 +34,23 @@ class ExpansionTest(ProjectCase):
             ("export V=a", "$V"): "a",
             ("V=a; V=$V/b", "$V"): "a/b",
             ("V=a; unset V", "${V}b"): "b",
+            ("V=a; V+=b", "$V"): "ab",
+            ("V=a", "$(echo $V b)"): "a b",
+            ("a", "$(printf %s-%s a b)"): "a-b",
+            ("V=$(echo a)", "$V"): "a",
+            ("a", "${V:-b}"): "b",
+            ("V=a", "${V-b}"): "a",
+            ("V=", "${V:=b}"): "b",
+            ("V=", "${V-b}x"): "x",
+            ("V=a", "${V:-$X}"): "a",
+            ("V=a", "${W:-$V/b}"): "a/b",
+            ("PWD=/a", "$PWD/x"): "/a/x",
+            ("PWD=/a", "$(pwd)/x"): f"{self.project}/x",
+            ("PWD=/a; cd sub", "$PWD/x"): f"{self.project}/sub/x",
+            ("OLDPWD=/a", "$OLDPWD"): "/a",
+            ("a", "b*(.)"): "b*",
+            ("a", "b.(c|d)"): "b.*",
+            ("a", "b.@(c|d)"): "b.*",
         }.items():
             with self.subTest(f"{before}; {word}"):
                 self.assertEqual(self.expansion(word, before), value)
@@ -42,6 +59,9 @@ class ExpansionTest(ProjectCase):
         for before, word in (
             ("a", "$V"), ("a", "$(a)"), ("a", "~nobody/x"), ("V=a", "$V:h"), ("V=a", "${V%a}"),
             ("V='a b'", "$V"), ("V=a; read V", "$V"), ("V+=a", "$V"), ("V=$(a)", "$V"),
+            ("V=a; V+=$(a)", "$V"), ("V=a; V[1]=b", "$V"), ("a", "$(echo $V)"),
+            ("a", "$(echo a; a)"), ("a", "$(printf 'a\\nb')"), ("cd $X", "$(pwd)"), ("a", "b(:h)"),
+            ("a", "=(b)"), ("V=$(a)", "${V:-b}"), ("a", "${PATH:-b}"), ("cd $X", "${PWD:-b}"),
             ("cd $X", "$PWD"), ("a", "$(git rev-parse --show-toplevel)"), ("a", "$(pwd; a)"),
             ("a", "$({ pwd; })"), ("declare -r V", "$V"),
         ):  # fmt: skip

@@ -7,14 +7,19 @@ import re
 from typing import NamedTuple
 
 from .path_rules import temp_folder
+from .shell_output import said
 from .shell_tree import Script, Simple, Word, commands_of
 from .shell_words import UNKNOWN, as_value, glob_matches, is_glob, plain, quote
 
-# $name or ${name}, but not $name:h or $name[1], which zsh reads as a part of the value.
+# $name, ${name} or ${name:-default}, but not $name:h or $name[1], a part of the value in zsh.
 _BY_NAME = re.compile(
-    r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_:\[]))"
+    r"\$(?:\{(?P<braced>[A-Za-z_][A-Za-z0-9_]*)(?:(?P<colon>:?)[-=](?P<default>[^{}]*))?\}"
+    r"|(?P<bare>[A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_:\[]))"
 )
+# A group or a qualifier of a glob: zsh's (a|b) and *(.), bash's @(a|b).
+_GLOB_GROUP = re.compile(r"(?<![$<>=])[@+!?*]?\(([0-9]+)\)")
 _FROM_ENVIRONMENT = ("HOME", "TMPDIR")
+_FOLDERS = ("PWD", "OLDPWD")
 
 
 class Shell(NamedTuple):
@@ -24,18 +29,24 @@ class Shell(NamedTuple):
     previous: str | None = None
     stack: tuple[str | None, ...] = ()  # what pushd has put aside, newest first
     variables: tuple[tuple[str, str | None], ...] = ()  # marked as `shell_words` does
+    exported: tuple[str, ...] = ()  # the names of those a program started here has too
     functions: tuple[tuple[str, int], ...] = ()  # each name and the id of its body
 
     def value(self, name: str) -> str | None:
         """What a variable holds, or None when that is not known."""
-        kept = {"PWD": self.folder, "OLDPWD": self.previous}.get(name)
-        if kept is not None:
-            return quote(kept)
         assigned = dict(self.variables)
         if name in assigned:
             return assigned[name]
+        folder = {"PWD": self.folder, "OLDPWD": self.previous}.get(name)
+        if folder is not None:
+            return quote(folder)
         value = os.environ.get(name) if name in _FROM_ENVIRONMENT else None
         return quote(value) if value and not re.search(r"\s", value) else None
+
+    def is_unset(self, name: str) -> bool:
+        """Whether a variable surely holds nothing: no line sets it, and no shell starts with it."""
+        has_value = name in dict(self.variables) or name in os.environ or name in _FOLDERS
+        return not has_value
 
     def assign(self, name: str, value: str | None) -> Shell:
         """The state after `name=value`. A value the shell would split is not followed."""
@@ -43,9 +54,30 @@ class Shell(NamedTuple):
         known = None if value is None or re.search(r"\s", value) else as_value(value)
         return self._replace(variables=tuple(sorted([*kept, (name, known)])))
 
+    def export(self, names: set[str]) -> Shell:
+        """The state after `export name...`."""
+        return self._replace(exported=tuple(sorted({*self.exported, *names})))
+
+    def child(self) -> Shell:
+        """The state a shell started here begins in: no function, and only what is exported."""
+        given = {*self.exported, *os.environ}
+        variables = [(name, text if name in given else "") for name, text in self._own()]
+        return Shell(self.folder, self.previous, variables=tuple(variables))
+
+    def moved(self, folder: str | None) -> list[Shell]:
+        """The states after a move. An assigned PWD is the folder it came from in bash only."""
+        assigned = dict(self.variables).get("PWD")
+        previous = {self.folder, plain(assigned) if assigned else self.folder}
+        after = self._replace(folder=folder, variables=self._own())
+        return [after._replace(previous=each) for each in previous]
+
     def lost(self) -> Shell:
         """The state after a move that could have gone anywhere."""
-        return self._replace(folder=None, previous=None, stack=())
+        return self._replace(folder=None, previous=None, stack=(), variables=self._own())
+
+    def _own(self) -> tuple[tuple[str, str | None], ...]:
+        """The variables no move changes."""
+        return tuple(pair for pair in self.variables if pair[0] not in _FOLDERS)
 
 
 def expand(word: Word, shell: Shell) -> str | None:
@@ -54,10 +86,22 @@ def expand(word: Word, shell: Shell) -> str | None:
     None when anything else is left for the shell to work out: another
     substitution, a variable of unknown value, ~user, a zsh modifier such as $x:h.
     """
-    text = _home(word.text, shell)
+
+    def value(match: re.Match[str]) -> str:
+        name, default = match["braced"] or match["bare"], match["default"]
+        held = shell.value(name)
+        if default is not None and (shell.is_unset(name) or (match["colon"] and held == "")):
+            return _BY_NAME.sub(value, default)
+        return _or_dollar(held)
+
+    def group(match: re.Match[str]) -> str:
+        inner = [part for each in commands_of(word.scripts[int(match[1])]) for part in each.words]
+        return "$" if any(":" in part.text for part in inner) else "*"  # *(:h) names another file
+
+    text = _GLOB_GROUP.sub(group, _home(word.text, shell))
     for place, script in enumerate(word.scripts):
         text = text.replace(f"$({place})", _printed(script, shell) or "$")
-    known = _BY_NAME.sub(lambda match: _or_dollar(shell.value(match[1] or match[2])), text)
+    known = _BY_NAME.sub(value, text)
     return None if re.search(r"[$(]|^~", known) else known
 
 
@@ -84,23 +128,23 @@ def _home(text: str, shell: Shell) -> str:
 
 
 def _printed(script: Script, shell: Shell) -> str | None:
-    """What `pwd`, `git rev-parse --show-toplevel` or `mktemp -d` prints; None for the rest."""
-    command = _only_command(script)
-    if command == "mktemp -d":
-        return quote(os.path.join(temp_folder(), UNKNOWN))
-    if command == "pwd":
-        return shell.value("PWD")
-    if command == "git rev-parse --show-toplevel" and shell.folder is not None:
-        return _repository(shell.folder)
-    return None
-
-
-def _only_command(script: Script) -> str:
-    """The words of a script that is one simple command, or nothing."""
+    """What an echo of known words, `pwd`, `mktemp -d` or git's top folder prints, or None."""
     commands = list(commands_of(script))
     if len(commands) != 1 or not isinstance(commands[0], Simple):
-        return ""
-    return " ".join(plain(word.text) for word in commands[0].words)
+        return None
+    texts = [expand(word, shell) for word in commands[0].words]
+    words = [plain(text) for text in texts if text is not None]
+    command = " ".join(words)
+    if command == "mktemp -d":
+        return quote(os.path.join(temp_folder(), UNKNOWN))
+    if shell.folder is not None and command == "pwd":
+        return quote(shell.folder)
+    if shell.folder is not None and command == "git rev-parse --show-toplevel":
+        return _repository(shell.folder)
+    if len(words) < len(texts) or words[:1] not in (["echo"], ["print"], ["printf"]):
+        return None
+    text = said(words[0], words[1:]).rstrip("\n")
+    return as_value(quote(text)) if "\n" not in text else None
 
 
 def _repository(folder: str) -> str | None:

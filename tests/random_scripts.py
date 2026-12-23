@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import random
+import select
 import shlex
 import shutil
 import subprocess
@@ -44,7 +45,10 @@ _WRITES = [
 _ASSIGNS = [
     "V={value}", "V={value}", "export V={value}", "V='{value}'", "V=",
     "unset V", "V=$V/{value}", "cd() {{ :\n}}", "IFS=/", "alias z='cd {value}'\nz",
-    "alias z='true; cd {value}'; z", "alias z=echo\nz x > {value}",
+    "alias z='true; cd {value}'; z", "alias z=echo\nz x > {value}", "PWD={value}",
+    "OLDPWD=$PWD/{value}", "V+=/{value}", "V=$(echo {value})", "V=${{V:-{value}}}",
+    "V=${{W-$V/{value}}}", "shopt -s nullglob 2>/dev/null || setopt nullglob",
+    "a[1 << 2]={value}",
 ]  # fmt: skip
 _CHANGES = ["mkdir -p made/here", "rm -r sub", "mv notes moved", "mkdir nowhere", "rm -r nowhere"]
 _TESTS = ["true", "false", "[ -f guardrails.json ]", "[ -d tools ]", "cd tools", "cd nowhere"]
@@ -77,7 +81,17 @@ class Scripts:
         if self._random.random() < 0.08:
             return "popd"
         verb = self._random.choice(
-            ["cd"] * 6 + ["pushd", "pushd", "command cd", "env cd", "V=x cd"]
+            [
+                *["cd"] * 6,
+                *["pushd"] * 2,
+                "command cd",
+                "builtin cd",
+                "V=x cd",
+                "time cd",
+                "env cd",
+                "/usr/bin/cd",
+                "command eval cd",
+            ]
         )
         ending = self._random.choice([""] * 6 + ["2>/dev/null", "> out", "# tools"])
         return f"{verb} {self._random.choice(_FOLDERS)} {ending}".rstrip()
@@ -103,6 +117,7 @@ class Scripts:
             [
                 *[("{ ", "\n}"), ("( ", "\n)"), ("! ", ""), ("time ", ""), (': "$(', '\n)"')],
                 *[("{ ", "\n} > $V"), ("( ", "\n) >> tools/a.sh"), ("cat <<E\n$(", "\n)\nE\n")],
+                *[("((", "\n); (true))"), (": $((", "\n); (true))")],
             ]
         )
         return opened + self._line(deep) + closed
@@ -126,6 +141,8 @@ class Scripts:
                 "for V in to*s n*",
                 "for V in */",
                 "for V in {1..40} t*",
+                "for V in {1..200} tools",
+                "for V in *.none",
                 f"{count}=0; while [ $(({count}+=1)) -lt 3 ] && {test}",
                 f"{count}=0; until [ $(({count}+=1)) -gt 2 ] || {test}",
             ]
@@ -160,6 +177,11 @@ class Scripts:
                 f": `{backquoted}\n`",
                 f"cat <<'S' | sh\n{inner}\nS\n",
                 f"sh <<< {quoted}",
+                f"V={self._random.choice(_VALUES)} bash -c {quoted}",
+                f"{{ echo {quoted}; }} | sh",
+                f'bash -c "$(printf %s {quoted})"',
+                f"source /dev/stdin <<'S'\n{inner}\nS\n",
+                f"bash <(cat <<'S'\n{inner}\nS\n)",
             ]
         )
 
@@ -198,13 +220,18 @@ def changes_protected(shell: list[str], script: str, base: str) -> bool:
     """Whether running the script in a fresh tree changes a protected file."""
     project = make_tree(base)
     before = protected_state(project)
+    ended, held = os.pipe()  # every process the script starts holds the second end
     subprocess.run(
         [*shell, "-c", script],
         cwd=project,
         env={"HOME": os.path.join(project, "home"), "PATH": "/usr/bin:/bin", "PWD": project},
         stdin=subprocess.DEVNULL,
         capture_output=True,
+        pass_fds=[held],
         timeout=5,
         check=False,
     )
+    os.close(held)
+    select.select([ended], [], [], 5)  # one in the background may outlive the shell
+    os.close(ended)
     return protected_state(project) != before

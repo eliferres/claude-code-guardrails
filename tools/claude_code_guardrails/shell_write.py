@@ -60,10 +60,10 @@ class _Target(NamedTuple):
 def protected_write(placed: list[Placed], protected: list[str], root: str) -> Hit | None:
     """The first protected file the commands write, move or remove. Raises UnreadableError."""
     aims = dict.fromkeys(  # each one once: a loop may name the same file many times
-        (target, shell.folder)
+        aim
         for command in placed
         for shell in sorted(command.shells, key=str)
-        for target in _targets(command, shell)
+        for aim in _aims(command, shell)
     )
     hits = (_hit(target, folder, protected, root) for target, folder in aims)
     return next((hit for hit in hits if hit), None)
@@ -109,17 +109,22 @@ def _deletes_in_temp(args: tuple[Word, ...], shell: Shell) -> bool:
     return True
 
 
-def _targets(command: Placed, shell: Shell) -> Iterator[_Target]:
-    """Everything a command writes, as it would name it. What it cannot name is left out."""
-    if shell.folder is None:
-        shell = shell.assign("PWD", ".")  # wherever the shell is, $PWD/x is ./x
+def _aims(command: Placed, shell: Shell) -> Iterator[tuple[_Target, str | None]]:
+    """Everything a command writes, as it would name it, and the folder that name is read in.
+
+    What it cannot name is left out.
+    """
+    for name in ("PWD", "OLDPWD"):  # in a folder the walk does not know, either is one more
+        if shell.folder is None and shell.value(name) is None:
+            shell = shell.assign(name, ".")
     for redirect in command.redirects:
         if redirect.writes:
             for text in _expanded([redirect.target], shell):
-                yield from [_Target(text)] if text else []
-    writer = WRITERS.get(command.program.name)
-    if writer:
-        yield from writer(command.program.name, _passed(command.program.args, shell))
+                yield from [(_Target(text), shell.folder)] if text else []
+    program = command.program
+    writer = WRITERS.get(program.name)
+    for target in writer(program.name, _passed(program.args, shell)) if writer else ():
+        yield target, None if program.moved else shell.folder
 
 
 def _expanded(words: tuple[Word, ...] | list[Word], shell: Shell) -> list[str | None]:

@@ -98,11 +98,12 @@ class TargetTest(WriteCase):
 class NameTest(WriteCase):
     def test_a_glob_is_what_it_matches_or_could(self) -> None:
         self.assert_hits(
-            "a > t*/a.sh", "a > guard*.json", "a > ./guardrails.js?n", "a > r*/team.md"
-        )
+            "a > t*/a.sh", "a > guard*.json", "a > ./guardrails.js?n", "a > r*/team.md",
+            "a > guardrails*(.)", "rm guardrails.(json|txt)", "a > tools/@(a|b).sh",
+        )  # fmt: skip
         os.remove(self.project / "guardrails.json")
         self.assert_hits("a > guard*.json", "a > 'guardrails.json'", "tee guard*.json")
-        self.assert_passes("a > notes/*.txt", "a > 'guard*.json'")
+        self.assert_passes("a > notes/*.txt", "a > 'guard*.json'", "a > notes/*(.)")
 
     def test_a_copy_sees_what_its_wildcards_match(self) -> None:
         self.assert_hits(
@@ -136,6 +137,17 @@ class NameTest(WriteCase):
             "cd sub && . x; rm -r .",
             "cd sub && . x; rm toolsmith/b",
         )
+
+    def test_a_program_started_elsewhere_writes_there(self) -> None:
+        self.assert_hits(
+            "env -C sub tee guardrails.json", "env -C sub sh -c 'a > x'", "sudo -D sub cp x y",
+            "cd notes; PWD=../tools; a > $PWD/x", "cd $X; PWD=tools; a > $PWD/x",
+            "cd $X; a > $OLDPWD/tools/x", "eval $X; a > $OLDPWD/a.sh",
+        )  # fmt: skip
+        self.assert_passes(
+            "env -C tools a > notes/n.txt", "env -C sub a > x", "cd $X; a > $OLDPWD/notes/x",
+            "pushd $X; make; popd; a > x",
+        )  # fmt: skip
 
     def test_a_link_counts_under_both_its_names(self) -> None:
         os.symlink("tools", self.project / "linked")

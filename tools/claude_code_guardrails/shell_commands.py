@@ -25,6 +25,7 @@ class Wrapper(NamedTuple):
     long_values: tuple[str, ...] = ()
     operands: int = 0  # how many words of its own come before the command
     in_shell: bool = False  # the command still runs in this shell, so its cd moves it
+    moves: str = ""  # its one-letter option that starts the command in another folder
 
 
 _SUDO_VALUES = (
@@ -39,22 +40,24 @@ _WRAPPERS = {
     "caffeinate": Wrapper("tw"),
     "command": Wrapper(in_shell=True),
     "doas": Wrapper("Cu"),
-    "env": Wrapper("CPSu", ("--chdir", "--split-string", "--unset")),
+    "env": Wrapper("CPSu", ("--chdir", "--split-string", "--unset"), moves="C"),
     "exec": Wrapper("a"),
     "ionice": Wrapper("cn", ("--class", "--classdata")),
+    "lockf": Wrapper("t", operands=1),
     "nice": Wrapper("n", ("--adjustment",)),
     "nocorrect": Wrapper(in_shell=True),
     "noglob": Wrapper(in_shell=True),
     "nohup": Wrapper(),
     "setsid": Wrapper(),
     "stdbuf": Wrapper("eio", ("--error", "--input", "--output")),
-    "sudo": Wrapper("CDRTUghprtu", _SUDO_VALUES),
-    "time": Wrapper("fo", ("--format", "--output")),
+    "sudo": Wrapper("CDRTUghprtu", _SUDO_VALUES, moves="D"),
+    "time": Wrapper("fo", ("--format", "--output"), in_shell=True),
     "timeout": Wrapper("ks", ("--kill-after", "--signal"), operands=1),
     "xargs": Wrapper(
         "EIJLPRSadns",
         ("--arg-file", "--delimiter", "--max-args", "--max-chars", "--max-procs"),
     ),
+    "xcrun": Wrapper("", ("--sdk", "--toolchain", "-sdk", "-toolchain")),
 }
 
 
@@ -68,7 +71,8 @@ class Program(NamedTuple):
     args: tuple[Word, ...] = ()
     wrappers: tuple[Word, ...] = ()  # every word stepped over to reach it: sudo -u bob
     assignments: tuple[Word, ...] = ()
-    in_shell: bool = True  # not started by a wrapper that is a program itself
+    in_shell: bool = True  # not started by its path, or by a wrapper that is a program itself
+    moved: bool = False  # a wrapper starts it in another folder: env -C notes
 
 
 def program_of(command: Simple, on_input: tuple[str, ...] = ()) -> Program:
@@ -79,17 +83,20 @@ def program_of(command: Simple, on_input: tuple[str, ...] = ()) -> Program:
     words = list(command.words)
     wrappers: list[Word] = []
     assignments: list[Word] = []
-    in_shell = True
+    in_shell, moved = True, False
     while words:
         while words and ASSIGNMENT.match(words[0].text):
             assignments.append(words.pop(0))
         words = [expanded for word in words for expanded in _expanded(word)]
         name = program_name(words)
+        in_shell = in_shell and not any("/" in word.text for word in words[:1])
         wrapper = _WRAPPERS.get(name)
         if wrapper is None:
-            return Program(name, tuple(words[1:]), tuple(wrappers), tuple(assignments), in_shell)
+            found = (name, tuple(words[1:]), tuple(wrappers), tuple(assignments))
+            return Program(*found, in_shell, moved)
         in_shell = in_shell and wrapper.in_shell
         stepped, words = _step_over(words, wrapper)
+        moved = moved or any(_moves(plain(word.text), wrapper) for word in stepped)
         if name == "xargs" and not any(
             re.match(r"-[IJi]|--replace", each.text) for each in stepped
         ):
@@ -150,6 +157,11 @@ def takes_next(option: str, wrapper: Wrapper) -> bool:
         return False
     first = next((place for place, char in enumerate(option) if char in wrapper.values), 0)
     return first > 0 and first == len(option) - 1
+
+
+def _moves(option: str, wrapper: Wrapper) -> bool:
+    """Whether an option starts the command in another folder: `-C notes` or `--chdir=notes`."""
+    return bool(wrapper.moves) and bool(re.match(rf"-\w*{wrapper.moves}|--chdir", option))
 
 
 def _splits_string(words: list[Word], place: int, text: str) -> bool:

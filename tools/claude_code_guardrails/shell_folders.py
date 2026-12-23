@@ -19,7 +19,17 @@ from .shell_commands import ASSIGNMENT, Program, program_of
 from .shell_handed import MOST_NESTED, Handed, handed_scripts
 from .shell_output import Input, given, piped_on
 from .shell_state import Shell, expand, wildcard_matches
-from .shell_tree import Command, Compound, Pipeline, Redirect, Script, Simple, Word, scripts_of
+from .shell_tree import (
+    Command,
+    Compound,
+    Pipeline,
+    Redirect,
+    Script,
+    Simple,
+    Word,
+    commands_of,
+    scripts_of,
+)
 from .shell_words import UnreadableError, brace_expansions, glob_matches, is_glob, plain, quote
 
 MOST_CALLS = 8
@@ -31,6 +41,10 @@ MOST_STEPS = 10_000
 _DECLARES = {"declare", "export", "local", "readonly", "typeset"}
 _SETS_VARIABLES = {"getopts", "mapfile", "printf", "read", "readarray", "unset", "vared"}
 _MOVES_FILES = {"ln", "mv", "rm", "rmdir", "unlink"}
+_KEEP_FUNCTIONS = {"-", "nocorrect", "noglob", "time"}  # others look for a builtin or a program
+# bash's `command cd` moves the shell and zsh's does not. With `time cd` it is the reverse after a
+# pipe, an `if` or a case pattern, where bash runs the program of that name.
+_IN_ONE_SHELL = {"command", "time"}
 # After any other program a folder that is not there now may be.
 _MAKES_NO_FOLDER = {
     "", ":", "[", "cat", "dd", "echo", "eval", "false", "grep", "head", "ls", "pwd", "rm", "rmdir",
@@ -61,11 +75,15 @@ class _Ways(NamedTuple):
     def all(self) -> Shells:
         return self.done | self.failed
 
+    def or_as_before(self, shells: Shells) -> _Ways:
+        """The states when the shell that runs the script may also leave the command out."""
+        return _Ways(self.done | shells, self.failed | shells)
+
 
 def placed_commands(script: Script, folder: str | None) -> list[Placed]:
     """Every simple command of a script, with the states it may run in. Raises UnreadableError."""
     walk = _Walk()
-    walk.script(script, frozenset([Shell(folder)]))
+    walk.own_shell(script, frozenset([Shell(folder)]))
     return list(walk.placed.values())
 
 
@@ -81,9 +99,21 @@ class _Walk:
         self.relinked: set[str] = set()  # what an earlier ln or mv may lead elsewhere
         self.broken: list[Shells] = []  # where break and continue left each open loop
         self.returned: list[Shells] = []  # and return each open call
+        self.exited = _NONE  # where an exit left the shell being read
+        self.traps: dict[int, Script] = {}  # and what it will run when it ends, by id
         self.steps = 0
         self.calls = 0
         self.nested = 0
+
+    def own_shell(self, script: Script, shells: Shells, is_function: bool = False) -> _Ways:
+        """A script that has a shell to itself, and the traps it sets for the end of that."""
+        outer = self.exited, self.traps
+        self.exited, self.traps = _NONE, {}
+        ways = self._call(script, shells) if is_function else self.script(script, shells)
+        for trap in list(self.traps.values()):
+            self.script(trap, ways.all | self.exited)
+        self.exited, self.traps = outer
+        return ways
 
     def script(self, script: Script, shells: Shells) -> _Ways:
         ways = _Ways(shells)
@@ -118,6 +148,8 @@ class _Walk:
         self.on_input = outer
         if len(pipeline.commands) > 1:  # bash runs each in a copy, zsh the last one in the shell
             ways = _Ways(shells | ways.all, shells | ways.all)
+        if "time" in pipeline.prefixes:
+            ways = ways.or_as_before(shells)
         if "coproc" in pipeline.prefixes:
             ways = _Ways(shells, shells)
         return _Ways(ways.failed, ways.done) if pipeline.prefixes.count("!") % 2 else ways
@@ -130,7 +162,7 @@ class _Walk:
             raise UnreadableError("a script with more steps than the guard follows")
         shells = _limited(shells)
         for script in scripts_of(command):
-            self.script(script, shells)
+            self.own_shell(script, shells)
         if isinstance(command, Simple):
             ways = self._simple(command, shells)
         else:
@@ -159,7 +191,7 @@ class _Walk:
         program, handed = self.read[key]
         ways = self._run(program, handed, shells)
         if command.aliased:  # a shell may leave an alias alone in the script that defines it
-            ways = _Ways(ways.done | shells, ways.failed | shells)
+            ways = ways.or_as_before(shells)
         self._place(command, program, shells, ways.all)
         return ways
 
@@ -168,8 +200,10 @@ class _Walk:
             return _Ways(self._assigned(program.assignments, shells))
         done, failed = _NONE, _NONE
         calls: dict[int, set[Shell]] = {}
+        by_name = {plain(word.text) for word in program.wrappers} <= _KEEP_FUNCTIONS
         for shell in shells:
-            calls.setdefault(dict(shell.functions).get(program.name, 0), set()).add(shell)
+            functions = dict(shell.functions) if by_name else {}
+            calls.setdefault(functions.get(program.name, 0), set()).add(shell)
         for body, callers in calls.items():
             if body:
                 ways = self._call(self.bodies[body], frozenset(callers))
@@ -182,39 +216,58 @@ class _Walk:
         builtin = _BUILTINS.get(program.name) if program.in_shell else None
         if builtin and not handed:
             ways = builtin(self, program, shells)
-            if all(word.text != "command" for word in program.wrappers):
-                return ways
-            # bash's `command cd` moves the shell; zsh's looks for a program of that name.
-            return _Ways(ways.done | shells, ways.failed | shells)
-        if program.name in _MOVES_FILES:
-            self._note_paths(program, shells)
-        self.disk_changed = self.disk_changed or program.name not in _MAKES_NO_FOLDER
-        return self._hand(program, handed, shells)
+        else:
+            if program.name in _MOVES_FILES:
+                self._note_paths(program, shells)
+            self.disk_changed = self.disk_changed or program.name not in _MAKES_NO_FOLDER
+            ways = self._hand(program, handed, shells)
+        wrappers = {plain(word.text) for word in program.wrappers}
+        return ways if wrappers.isdisjoint(_IN_ONE_SHELL) else ways.or_as_before(shells)
 
     def _hand(self, program: Program, handed: list[Handed], shells: Shells) -> _Ways:
-        """The scripts a program is handed. Only eval runs one in this shell."""
+        """The scripts a program is handed. Only eval and source run one in this shell."""
         ways = _Ways(shells, shells)
+        if program.name == "trap":
+            self.traps.update((id(each.script), each.script) for each in handed)
+        inside = self._inside(program, shells)
         self.nested += 1
         if handed and self.nested > MOST_NESTED:
             raise UnreadableError(f"a script handed on more than {MOST_NESTED} times")
         on_input = self.on_input
         for each in handed:
             self.on_input = () if each.was_input else on_input
-            after = _Ways(shells) if each.remote else self.script(each.script, shells)
-            ways = after if each.here else ways
+            if each.here:
+                ways = self.script(each.script, shells)
+                # bash and zsh differ in what they can read, and run nothing of what they cannot.
+                unread = _NONE if _is_one_command(each.script) else shells
+                ways = _Ways(ways.done, ways.failed | unread)
+            elif not each.remote:
+                self.own_shell(each.script, inside)
         self.on_input = on_input
         self.nested -= 1
         if program.name == "eval" and any("$" in word.text for word in program.args):
             return _Ways(frozenset(shell.lost() for shell in ways.all))
         return ways
 
+    def _inside(self, program: Program, shells: Shells) -> Shells:
+        """The states that a shell which the program starts may begin in."""
+        assigned = self._assigned(program.assignments, shells)  # V=x sh -c '... $V'
+        names = {word.text.partition("=")[0] for word in program.assignments}
+        # A script in double quotes holds this shell's values, one in single quotes the new one's.
+        inside = assigned | {shell.export(names).child() for shell in assigned}
+        return frozenset(shell.lost() for shell in inside) if program.moved else inside
+
     def _call(self, body: Script, shells: Shells) -> _Ways:
         if self.calls >= MOST_CALLS:
             return _Ways(frozenset(shell.lost() for shell in shells))
         self.calls += 1
         self.returned.append(_NONE)
+        earlier, self.traps = self.traps, {}
         ways = self.script(body, shells)
         returned = self.returned.pop()
+        for trap in list(self.traps.values()):  # zsh runs it here, bash when the shell ends
+            returned |= self.script(trap, ways.all | returned).all
+        self.traps = {**earlier, **self.traps}
         self.calls -= 1
         return _Ways(ways.done | returned, ways.failed | returned)
 
@@ -236,26 +289,25 @@ class _Walk:
         operands, resolves = _cd_arguments(program)
         done, failed = set(), set()
         for shell in shells:
-            folder = self._destination(program, operands, shell)
-            if folder is None:
-                done.add(shell.lost())
-                failed.add(shell)
-                continue
-            folder = os.path.realpath(folder) if resolves else folder
-            exists = os.path.isdir(folder)
-            if exists or self.disk_changed:
-                done.add(shell._replace(folder=folder, previous=shell.folder))
-            if not exists or _is_under(folder, self.removed):
-                failed.add(shell)
+            texts = {expand(operands[0], shell) if operands else shell.value("HOME")}
+            if texts == {"-"}:  # which zsh keeps in mind, and bash looks up in $OLDPWD
+                texts = {shell.previous and quote(shell.previous), shell.value("OLDPWD")}
+            for text in texts if len(operands) < 2 else {None}:
+                folder = self._destination(program, text, shell)
+                if folder is None:
+                    done.update(shell.moved(None))
+                    failed.add(shell)
+                    continue
+                folder = os.path.realpath(folder) if resolves else folder
+                exists = os.path.isdir(folder) and os.access(folder, os.X_OK)
+                if exists or self.disk_changed:
+                    done.update(shell.moved(folder))
+                if not exists or _is_under(folder, self.removed):
+                    failed.add(shell)
         return _Ways(frozenset(done), frozenset(failed))
 
-    def _destination(self, program: Program, operands: list[Word], shell: Shell) -> str | None:
-        """The folder a cd names, or None when it cannot be read from the command."""
-        if len(operands) > 1:
-            return None
-        text = expand(operands[0], shell) if operands else shell.value("HOME")
-        if text == "-":
-            return shell.previous
+    def _destination(self, program: Program, text: str | None, shell: Shell) -> str | None:
+        """The folder a cd is given, or None when it cannot be read from the command."""
         name = _one_folder(text, shell)
         if name is None or _searches(program, shell, name):
             return None
@@ -269,13 +321,10 @@ class _Walk:
         if program.args:
             return _Ways(frozenset(shell.lost() for shell in shells), shells)
         done = {
-            shell._replace(
-                folder=shell.stack[0],
-                previous=shell.folder,
-                stack=(shell.folder, *shell.stack[1:]),
-            )
+            moved._replace(stack=(shell.folder, *shell.stack[1:]))
             for shell in shells
             if shell.stack
+            for moved in shell.moved(shell.stack[0])
         }
         alone = frozenset(shell for shell in shells if not shell.stack)
         home = self._cd(program, alone).done  # where zsh goes from there; bash stays
@@ -285,14 +334,18 @@ class _Walk:
         if program.args:
             return _Ways(frozenset(shell.lost() for shell in shells), shells)
         done = {
-            shell._replace(folder=shell.stack[0], previous=shell.folder, stack=shell.stack[1:])
+            moved._replace(stack=shell.stack[1:])
             for shell in shells
             if shell.stack
+            for moved in shell.moved(shell.stack[0])
         }
         return _Ways(frozenset(done), frozenset(shell for shell in shells if not shell.stack))
 
     def _exit(self, program: Program, shells: Shells) -> _Ways:
-        return _Ways(_NONE) if len(program.args) < 2 else _Ways(shells, shells)
+        if len(program.args) > 1:
+            return _Ways(shells, shells)
+        self.exited |= shells
+        return _Ways(_NONE)
 
     def _break(self, _: Program, shells: Shells) -> _Ways:
         """break or continue: nothing after it in the body runs."""
@@ -312,7 +365,11 @@ class _Walk:
         return _Ways(lost, lost)
 
     def _declare(self, program: Program, shells: Shells) -> _Ways:
-        return _Ways(self._assigned(program.args, shells))
+        shells = self._assigned(program.args, shells)
+        if program.name == "export" or any(re.match(r"-\w*x", word.text) for word in program.args):
+            names = {re.split(r"\+?=", word.text)[0] for word in program.args}
+            shells = frozenset(shell.export(names) for shell in shells)
+        return _Ways(shells)
 
     def _forget(self, program: Program, shells: Shells) -> _Ways:
         """After an unset the variables it names are empty; after read and the like, unknown."""
@@ -328,10 +385,10 @@ class _Walk:
             match = ASSIGNMENT.match(word.text)
             if match is None:
                 continue
+            name, sign = match.group(1), match.group()[len(match.group(1)) :]
             value = word._replace(text=word.text[match.end() :])
-            simple = match.group() == f"{match.group(1)}="
             shells = frozenset(
-                shell.assign(match.group(1), expand(value, shell) if simple else None)
+                shell.assign(name, _assigned_text(shell.value(name), sign, expand(value, shell)))
                 for shell in shells
             )
         return shells
@@ -339,7 +396,7 @@ class _Walk:
     # Commands that hold others.
 
     def _subshell(self, command: Compound, shells: Shells) -> _Ways:
-        self.script(command.parts[0][1], shells)
+        self.own_shell(command.parts[0][1], shells)
         return _Ways(shells, shells)
 
     def _group(self, command: Compound, shells: Shells) -> _Ways:
@@ -379,7 +436,8 @@ class _Walk:
             starts[texts] = starts.get(texts, _NONE) | {shell}
         after = _NONE
         for texts, each in starts.items():
-            counted = texts and all(texts)  # an empty text may be no word at all
+            # An empty text may be no word at all, and with nullglob so may a glob.
+            counted = texts and all(text and not is_glob(text) for text in texts)
             rounds = self._rounds if counted else self._until_settled
             after |= rounds(command, name, texts, each)
         return _Ways(after, after)
@@ -422,7 +480,7 @@ class _Walk:
         body = command.parts[0][1]
         if not command.words:
             return self.script(body, shells)
-        self._call(body, shells)
+        self.own_shell(body, shells, is_function=True)
         self.bodies[id(body)] = body
         named = {plain(word.text).lower(): id(body) for word in command.words}
         return _Ways(
@@ -438,7 +496,7 @@ def _pushed(shell: Shell) -> Shell:
     stack = (shell.previous, *shell.stack)
     if len(stack) > MOST_PUSHED:  # below that, a folder the walk no longer knows
         stack = (*stack[:MOST_PUSHED], None)
-    return shell if shell.folder is None else shell._replace(stack=stack)
+    return shell._replace(stack=stack)
 
 
 def _limited(shells: Shells) -> Shells:
@@ -453,7 +511,7 @@ def _limited(shells: Shells) -> Shells:
 
 
 def _merged(shells: Shells) -> Shells:
-    """The states that differ in their variables only made one, which knows what they agree on."""
+    """The states that differ in their variables only made one, with a * where values differ."""
     alike: dict[Shell, list[dict[str, str | None]]] = {}
     for shell in shells:
         alike.setdefault(shell._replace(variables=()), []).append(dict(shell.variables))
@@ -467,11 +525,23 @@ def _merged(shells: Shells) -> Shells:
 
 def _agreed(name: str, held: list[dict[str, str | None]]) -> str | None:
     values = {variables.get(name) for variables in held}
-    return values.pop() if len(values) == 1 else None
+    return values.pop() if len(values) == 1 else "*"
 
 
 def _depth(shell: Shell) -> tuple[int, str]:
     return (shell.folder or "").count(os.sep), str(shell)
+
+
+def _is_one_command(script: Script) -> bool:
+    """Whether a script is one plain command, which every shell can read."""
+    return [type(command) for command in commands_of(script)] == [Simple] and not script[0].end
+
+
+def _assigned_text(held: str | None, sign: str, text: str | None) -> str | None:
+    """What a variable holds after `=text` or `+=text`; None for an element of an array."""
+    if sign == "=":
+        return text
+    return held + text if sign == "+=" and held is not None and text is not None else None
 
 
 def _may_not_open(redirect: Redirect) -> bool:
@@ -489,14 +559,24 @@ def _for_words(command: Compound) -> tuple[str, tuple[Word, ...]]:
 
 
 def _texts(words: tuple[Word, ...], shell: Shell) -> tuple[str | None, ...]:
-    """What the words of a `for` come to, one text for each round. Too many are one unknown."""
+    """What the words of a `for` come to, one text for each round, or fewer for a long loop."""
     texts = [
         text
         for word in words
         for spelled in brace_expansions(word.text)
         for text in _named(expand(word._replace(text=spelled), shell), shell)
     ]
-    return tuple(texts) if len(texts) <= MOST_VALUES else (None,)
+    if len(texts) > MOST_VALUES:
+        texts = list(dict.fromkeys(map(_likeness, texts)))
+    return tuple(texts) if len(texts) <= MOST_VALUES else ("*",)
+
+
+def _likeness(text: str | None) -> str | None:
+    """A glob for a text and those like it: any number, or any name in the same folder."""
+    if text is None:
+        return None
+    is_number = re.fullmatch(r"-?[0-9]+", text)
+    return "[0-9-]*" if is_number else os.path.join(os.path.dirname(text), "*")
 
 
 def _named(text: str | None, shell: Shell) -> list[str] | list[str | None]:
