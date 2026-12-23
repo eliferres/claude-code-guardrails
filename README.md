@@ -94,7 +94,7 @@ the guard cannot work out.
 | `recursive-force-delete` | `rm -rf` and its flag spellings, outside the temp folders | removes a tree with no confirmation and no undo |
 | `blanket-git-stage` | `git add -A`, `--all`, `.`, `./`, `..`, `:/`, `'*'`, `*`, `**`, `**/*`, `./*`, `:/*` | sweeps up secrets, local state files and unrelated edits |
 | `wide-chmod` | `chmod -R` / `--recursive`, octal modes ending in `2`, `3`, `6`, `7` (`0777`, `4777`, `2777`, `1777`, `666`), symbolic `a` or `o` granting `w` (`a+rwx`, `ugo+w`, `o+w`) | quietly opens up files to everyone or a whole tree |
-| `force-push-protected` | a `git push` that forces or deletes `main` or `master`, forces every branch (`--force --all`) or is a `--mirror` | rewrites history other people have already pulled |
+| `force-push-protected` | a `git push` that forces or deletes `main` or `master`, forces every branch (`--force --all`) or is a `--mirror`; not `--force-with-lease` | rewrites history other people have already pulled |
 | `curl-pipe-to-shell` | `curl` or `wget` piped (even via `tee` or `cat`) or process-substituted (`<(...)`) into a shell, `eval`, `source`/`.`, or stdin `python`/`node`/`perl`/`ruby` | executes code nobody read |
 | `git-reset-hard` | `git reset --hard` | throws away uncommitted work with no recovery path |
 | `git-clean-force` | `git clean -f` | deletes untracked files git never had a copy of |
@@ -120,6 +120,9 @@ or writes the token file, has approved itself. To leave that to people, add
   "instead": "ask, and let a person run it in a terminal of their own"
 }
 ```
+
+It goes by the name alone, so it also refuses a command that only reads or mentions the
+script, such as `cat tools/lock-approve.sh`.
 
 <a id="what-the-shell-writes"></a>
 The lock only sees the file tools, so the command guard narrows the shell route to
@@ -404,18 +407,21 @@ are blocked, it is that you can still prove, months later, that they are.
   starting set you extend from your own incidents.
 - Single machine, single project. Claims are files in `.guardrails/`, so two
   sessions only see each other if they share a filesystem.
-- A config typo must not brick the harness, so guards fail open on one. A rule or
-  a setting that is wrong is left out and the rest still holds; with a config that is
-  missing or unreadable, every call passes. Each guard says so in one warning on
-  stderr. Any other failure refuses the call, since Claude Code reads every exit but 2
-  as allow: a crash, a payload the guard cannot read, no `python3` that works, or no
-  verdict within 8 seconds.
-- Liveness proves that the guards and the shipped rules still block their red cases.
-  It cannot tell that you took a path off `file_lock.protected`.
+- A config typo must not brick the harness, so guards fail open on one. A rule with a
+  mistake is left out, a setting of the wrong kind keeps its default, and the rest still
+  holds; with a config that is missing or unreadable, every call passes. The guard warns
+  on stderr, which you see only when it also refuses the call, so run liveness after you
+  edit the config: it goes red when a shipped rule or a guard no longer blocks. Any other
+  failure refuses the call, since Claude Code reads every exit but 2 as allow: a crash, a
+  payload the guard cannot read, no `python3` that works, or no verdict within 8 seconds.
+- Liveness proves that the guards and the shipped rules still block their red cases. It
+  stays green when a setting goes looser where no red case looks: a path taken off
+  `file_lock.protected`, one more allowlist entry or exempt path, a token that lives for
+  a year.
 - The command guard reads the command, not what it runs. These walk past it:
-  - a program, its options or a script held in a variable or passed on by a function
-    (`$CMD -rf x`, `rm $FLAGS x`, `eval "$X"`, `f() { rm "$@"; }`), and a name pieced
-    together (`r$()m`);
+  - a program, its options or a script held in a variable, one that `read` fills
+    included, or passed on by a function (`$CMD -rf x`, `rm $FLAGS x`, `eval "$X"`,
+    `f() { rm "$@"; }`), and a name pieced together (`r$()m`);
   - a script file, a `make` target, a download that is saved first and run later, text
     another program decodes (`base64 -d | sh`), and code given to `python3 -c` or
     `perl -e`;
@@ -424,16 +430,19 @@ are blocked, it is that you can still prove, months later, that they are.
 - Options are parsed for `rm` and `git` only; every other rule matches its pattern
   against the plain spelling. A push passes when the command does not say that it goes
   to `main`: a bare `git push --force`, one to `HEAD` or `$BRANCH`, one with its
-  refspec in `git -c`. So does `git send-pack`.
-- A protected file can still be changed by a program that is not on the list above (a
-  script, `touch`, `tar`, `git checkout`), by copying a folder over the one that holds
-  it, through a link made earlier in the same command, and under a name the guard
-  cannot see:
+  refspec in `git -c`. So do `git send-pack` and a push with `--force-with-lease`, which
+  rewrites even `main` unless someone has pushed to it since your last fetch. `git add`
+  passes with a path that turns out to be the whole tree: `"$PWD"`, `sub/..`, `':!x'`.
+- A protected file can still be changed by a program or an option that is not on the list
+  above (a script, `touch`, `tar`, `git checkout`, `curl -D`, `rsync --log-file` or
+  `--remove-source-files`), by copying a folder over the one that holds it, through a link
+  made earlier in the same command, and under a name the guard cannot see:
   - one another program supplies: `find -exec`, `xargs`, a `$(...)` that is not named
     above, the paths inside a diff given to `patch`;
-  - an argument of a function (`$1`), an array, an edited value (`${F%.bak}`), one that
-    a changed `IFS` splits, a variable set outside the command, by `read` or by
-    `printf -v`, a `~user` path.
+  - an argument (`$1`), an array, a `${...}` other than `${F}` and one with a default
+    (`${F:-name}`), a value that a changed `IFS` splits, a `~user` path, and a variable
+    set outside the command, by `read`, by `printf -v` or by `${F:=name}`;
+  - one that branches choose, once they allow more than 32 combinations.
 - Claims cover the file tools. A shell command neither claims a file nor is stopped by
   a claim.
 - Exercised with Claude Code. Any harness that can run a hook script and read an
