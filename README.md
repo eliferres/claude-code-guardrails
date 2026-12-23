@@ -68,13 +68,13 @@ for the rules to match. All of these read as `rm -fr x`:
 | a path, another letter case, an alias, a variable set in front | `/bin/RM -rf x`, `alias d='rm -rf'` on the line before `d x`, `A=1 rm -rf x` |
 | a wrapper and its own options | `sudo -u bob`, `env -i A=1`, `env -S '...'`, `timeout 5`, `nice -n 5`, `xargs`, `nohup`, `exec`, `time` |
 | where it stands | `{ ...; }`, `if`, `while`, `for`, `case`, a function, `coproc`, `$(...)`, backticks, `<(...)`, a heredoc body |
-| being handed to a shell, up to three deep | `sh -c`, `eval`, `trap`, `bash <<< '...'`, `bash <<EOF`, `echo '...' \| sh`, `ssh host '...'`, `find -exec` |
+| being handed to a shell, up to three deep | `sh -c`, `eval`, `trap`, `bash <<< '...'`, `bash <<EOF`, `bash <(echo '...')`, `echo '...' \| sh`, `ssh host '...'`, `find -exec` |
 
 `git` gets the same treatment: its global options (`-c k=v`, `-C dir`) are left
-out, and every way to force a push (`-f`, `-fu`, a `+main` refspec) or to delete a
-branch (`-d`, `:main`) reads as `--force` or `--delete`. The arguments of commands
-no rule covers are left out too, so `echo rm -rf x` and a commit message about
-`rm -rf` are not taken for the real thing.
+out, and an option counts in every spelling git takes. A push that forces (`-fu`,
+`-4f`, a `+main` refspec) or deletes (`-d`, `--del`, `:main`) reads as `--force` or
+`--delete`. The arguments of commands no rule covers are left out too, so
+`echo rm -rf x` and a commit message about `rm -rf` are not taken for the real thing.
 
 A command the guard cannot read (an unclosed quote, a brace list of more than 1024
 words) is refused when its text names a command some rule covers, or holds a brace
@@ -92,21 +92,34 @@ the guard cannot work out.
 | Rule | Refuses | Why |
 | --- | --- | --- |
 | `recursive-force-delete` | `rm -rf` and its flag spellings, outside the temp folders | removes a tree with no confirmation and no undo |
-| `blanket-git-stage` | `git add -A`, `--all`, `.`, `./`, `:/`, `'*'`, `*`, `**`, `**/*`, `./*`, `:/*` | sweeps up secrets, local state files and unrelated edits |
+| `blanket-git-stage` | `git add -A`, `--all`, `.`, `./`, `..`, `:/`, `'*'`, `*`, `**`, `**/*`, `./*`, `:/*` | sweeps up secrets, local state files and unrelated edits |
 | `wide-chmod` | `chmod -R` / `--recursive`, octal modes ending in `2`, `3`, `6`, `7` (`0777`, `4777`, `2777`, `1777`, `666`), symbolic `a` or `o` granting `w` (`a+rwx`, `ugo+w`, `o+w`) | quietly opens up files to everyone or a whole tree |
-| `force-push-protected` | a `git push` that forces or deletes `main` or `master`, and `--mirror` | rewrites history other people have already pulled |
-| `curl-pipe-to-shell` | `curl` or `wget` piped (even via `tee` or `cat`) or process-substituted (`<(...)`) into a shell, `source`/`.`, or stdin `python`/`node`/`perl`/`ruby` | executes code nobody read |
+| `force-push-protected` | a `git push` that forces or deletes `main` or `master`, forces every branch (`--force --all`) or is a `--mirror` | rewrites history other people have already pulled |
+| `curl-pipe-to-shell` | `curl` or `wget` piped (even via `tee` or `cat`) or process-substituted (`<(...)`) into a shell, `eval`, `source`/`.`, or stdin `python`/`node`/`perl`/`ruby` | executes code nobody read |
 | `git-reset-hard` | `git reset --hard` | throws away uncommitted work with no recovery path |
 | `git-clean-force` | `git clean -f` | deletes untracked files git never had a copy of |
 | `shell-write-protected` | a redirect, `cp`, `mv`, `rm`, `tee`, `sed -i` and [others](#what-the-shell-writes) on a file the lock protects | the lock sees the file tools only; a shell write would go around it |
 
 **Protected-file lock.** A PreToolUse hook on writes. Files you list as
 high-stakes (settings, hook scripts, the rules the agent reads every session)
-are refused unless an approval token names them. The token covers one batch,
-expires, and is minted by a separate command a human runs after seeing the
-change. A live token from other work is not a yes for this one. On macOS,
-whose disks ignore case by default, protected names match without case, so
-`GUARDRAILS.JSON` is still `guardrails.json`.
+are refused unless an approval token names them. The token covers one batch and
+expires, and `lock-approve` mints it, for a person to run after seeing the change.
+A live token from other work is not a yes for this one. On macOS, whose disks
+ignore case by default, protected names match without case, so `GUARDRAILS.JSON` is
+still `guardrails.json`.
+
+The lock does not check who runs `lock-approve`. As shipped, an agent that runs it,
+or writes the token file, has approved itself. To leave that to people, add
+`.guardrails/*` to `file_lock.protected` and this rule to `command_guard.rules`:
+
+```json
+{
+  "id": "lock-approve",
+  "pattern": "\\block-approve\\.sh\\b|\\bclaude[-_]code[-_]guardrails\\b.*\\block-approve\\b",
+  "blocks": "an agent approving its own change",
+  "instead": "ask, and let a person run it in a terminal of their own"
+}
+```
 
 <a id="what-the-shell-writes"></a>
 The lock only sees the file tools, so the command guard narrows the shell route to
@@ -118,13 +131,13 @@ file tools:
   `unlink`, `truncate`, `shred`, `patch`, `sponge`, `dd of=`, `sed -i`, `perl -i`,
   `ruby -i`, and the output option of `curl`, `wget` and `sort`.
 - **In which folder.** `cd`, `pushd` and `popd` are followed through groups,
-  branches, loops, functions and subshells, and a relative write is checked in every
-  folder the command may be in. A `cd` that may not have run (`make && cd tools`)
-  counts both ways.
+  branches, loops, functions, traps and subshells, and a relative write is checked in
+  every folder the command may be in. A `cd` that may not have run (`make && cd tools`),
+  or that only one of bash and zsh makes (`command cd tools`), counts both ways.
 - **Under which name.** Quotes, braces and globs are expanded and links are followed.
-  `~`, `$HOME`, `$PWD`, `$OLDPWD`, `$(pwd)`, `$(mktemp)`,
-  `$(git rev-parse --show-toplevel)` and any variable the command itself sets are
-  filled in.
+  `~`, `$HOME`, `$PWD`, `$OLDPWD`, `$(pwd)`, `$(echo ...)`, `$(mktemp -d)`,
+  `$(git rev-parse --show-toplevel)` and the variables the command itself sets are
+  filled in. A name it cannot work out passes; [Limitations](#limitations) says which.
 
 After a move it cannot read (a `cd` into a variable set elsewhere, `CDPATH`,
 `pushd +N`, `source`) only the file's name is left to go by. A relative write is then
@@ -243,11 +256,12 @@ usage or configuration error, with one line on stderr naming what failed.
 ## Secret scan before a push
 
 An optional git pre-push hook, separate from the agent guards: it reads every
-line each pushed commit adds and refuses the push when one looks like a
-credential, naming the file, the shape and the commit, never the value. Each
-commit is read on its own, so a key added and then deleted before the push is
-still caught; it would still be in the published history. Install it per
-repository from a clone of this kit, or point it at the installed command:
+line each pushed commit adds, in a binary file too, and refuses the push when one
+looks like a credential, naming the file, the shape and the commit, never the value.
+Each commit is read on its own, so a key added and then deleted before the push is
+still caught; it would still be in the published history. Commit messages, tag
+messages and file names are not read. Install it per repository from a clone of this
+kit, or point it at the installed command:
 
 ```bash
 ln -s /path/to/claude-code-guardrails/tools/pre-push-secret-scan.sh .git/hooks/pre-push
@@ -390,24 +404,38 @@ are blocked, it is that you can still prove, months later, that they are.
   starting set you extend from your own incidents.
 - Single machine, single project. Claims are files in `.guardrails/`, so two
   sessions only see each other if they share a filesystem.
-- Guards fail open on a config that is missing, unreadable or malformed,
-  deliberately: a config typo must not brick the harness. Each one prints one
-  warning on stderr naming the config and what was wrong with it, and liveness
-  is what tells you a guard went quiet. Any other failure refuses the call, since
-  Claude Code reads every exit but 2 as allow: a crash, a payload the guard cannot
-  read, or no verdict within 8 seconds.
-- The command guard reads the command, not what it runs. A program held in a
-  variable (`$CMD -rf x`), an alias from your shell profile, a git alias
-  (`git -c alias.p=push p -f`), a script file or a `make` target that holds the
-  dangerous call, and code given to `python3 -c` or `perl -e` will walk past it.
+- A config typo must not brick the harness, so guards fail open on one. A rule or
+  a setting that is wrong is left out and the rest still holds; with a config that is
+  missing or unreadable, every call passes. Each guard says so in one warning on
+  stderr. Any other failure refuses the call, since Claude Code reads every exit but 2
+  as allow: a crash, a payload the guard cannot read, no `python3` that works, or no
+  verdict within 8 seconds.
+- Liveness proves that the guards and the shipped rules still block their red cases.
+  It cannot tell that you took a path off `file_lock.protected`.
+- The command guard reads the command, not what it runs. These walk past it:
+  - a program, its options or a script held in a variable or passed on by a function
+    (`$CMD -rf x`, `rm $FLAGS x`, `eval "$X"`, `f() { rm "$@"; }`), and a name pieced
+    together (`r$()m`);
+  - a script file, a `make` target, a download that is saved first and run later, text
+    another program decodes (`base64 -d | sh`), and code given to `python3 -c` or
+    `perl -e`;
+  - an alias from your shell profile, a git alias (`git -c alias.p=push p -f`), and a
+    wrapper the guard does not know (`uv run`, `npx`).
 - Options are parsed for `rm` and `git` only; every other rule matches its pattern
-  against the plain spelling. A bare `git push --force` names no branch, and the guard
-  does not look up which one you are on, so it passes.
+  against the plain spelling. A push passes when the command does not say that it goes
+  to `main`: a bare `git push --force`, one to `HEAD` or `$BRANCH`, one with its
+  refspec in `git -c`. So does `git send-pack`.
 - A protected file can still be changed by a program that is not on the list above (a
   script, `touch`, `tar`, `git checkout`), by copying a folder over the one that holds
   it, through a link made earlier in the same command, and under a name the guard
-  cannot see: an argument of a function (`$1`), a variable set outside the command or
-  by `read`, a `~user` path.
+  cannot see:
+  - one another program supplies: `find -exec`, `xargs`, a `$(...)` that is not named
+    above, the paths inside a diff given to `patch`;
+  - an argument of a function (`$1`), an array, an edited value (`${F%.bak}`), one that
+    a changed `IFS` splits, a variable set outside the command, by `read` or by
+    `printf -v`, a `~user` path.
+- Claims cover the file tools. A shell command neither claims a file nor is stopped by
+  a claim.
 - Exercised with Claude Code. Any harness that can run a hook script and read an
   exit code can use these, but the payload shape is Claude Code's.
 

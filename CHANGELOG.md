@@ -12,20 +12,22 @@ Versions match the git tags.
 
 ### Changed
 - Rewrote the command reader. One parser now builds the whole command as a tree, and the rules, the temp allowance, the shell-write check and the syntax guard all read that tree. [What slipped](docs/what-slipped.md) lists each shape this closed.
-- Changed `force-push-protected` to refuse `--mirror` and the deletion of `main` or `master` as well. If you copied the kit, take the new pattern from `guardrails.json`.
-- Changed what a guard does with a payload it cannot read, or with no verdict after 8 seconds: it refuses, where it used to let the call through or wait for the harness to give up.
+- Changed three shipped rules. `force-push-protected` also refuses `--mirror`, a forced push of every branch and the deletion of `main` or `master`; `blanket-git-stage` also refuses `..`; `curl-pipe-to-shell` also knows `csh`, `tcsh`, `fish`, `ash` and `mksh`. If you copied the kit, take the new patterns from `guardrails.json`.
+- Changed what a guard does with a payload it cannot read, with no `python3` that works, or with no verdict after 8 seconds: it refuses, where it used to let the call through or wait for the harness to give up.
+- Changed what a typo in `guardrails.json` costs: the rule or setting that has it is left out with a warning, and the rest still holds. A pattern that did not compile used to refuse every command, and `"file_lock": []` switched the lock off without a word.
 - Changed what follows a takeover: the displaced session is kept off that file for `takeover_ttl_seconds`, instead of taking it back with its next write.
 - Changed the test suite to run its topics side by side; `tests/run-tests.sh folders` runs one of them.
 
 ### Fixed
 - Fixed a `cd` after `&&` being followed as if it ran, so that `false && cd sub; echo x > guardrails.json` passed: a write is now checked in both folders ([#3](https://github.com/eliferres/claude-code-guardrails/issues/3)).
-- Fixed script text handed to a shell being matched as it was typed, or not at all: a here-string, a heredoc, `echo '...' | sh`, `env -S '...'`, `trap '...' EXIT` and commands run by `xargs` or `find -exec` are now read like `sh -c` ([#5](https://github.com/eliferres/claude-code-guardrails/issues/5)).
-- Fixed writes passing unread under a name that holds a variable the command sets, `$PWD` or `$(pwd)`, and copies into a folder that a wildcard names (`cp x rul*`).
-- Fixed refusals of harmless commands: a force-push to a branch that only has `main` in its name (`fix/main-nav`), a write in a folder the line has just made (`mkdir -p out && cd out && ...`), and a delete of a temp path held in a variable.
+- Fixed script text handed to a shell being matched as it was typed, or not at all: a here-string, a heredoc, `echo '...' | sh`, `{ echo '...'; } | sh`, `bash <(echo '...')`, `env -S '...'`, `trap '...' EXIT` and commands run by `xargs` or `find -exec` are now read like `sh -c` ([#5](https://github.com/eliferres/claude-code-guardrails/issues/5)).
+- Fixed writes passing unread under a name that holds a variable the command sets, `$PWD`, `$(pwd)` or `$(echo ...)`, copies into a folder that a wildcard names (`cp x rul*`), and copies with an option after the files (`rsync x guardrails.json --exclude b`).
+- Fixed git's own shorthands hiding an option or a branch from the rules: `--del`, `-4f`, `reset --har`, `heads/main`, `refs/heads/*`.
+- Fixed refusals of harmless commands: a force-push to a branch that only has `main` in its name (`fix/main-nav`), a write in a folder the line has just made (`mkdir -p out && cd out && ...`), a delete of a temp path held in a variable, and text about a delete on the input of a program that is no shell (`cat <<< 'rm -rf x'`).
 - Fixed a batch label with line breaks adding files, or a later expiry, to its own approval token.
-- Fixed two sessions that claim one file at the same moment both getting it, and a bad row in the claims file dropping the claims after it.
-- Fixed the syntax guard refusing a Python file that opens with a byte order mark, and a heredoc that a Python script reads as its data.
-- Fixed the secret scan missing a key in a file with an odd name (`say "hi"`), in one with old Mac line ends, and in a line that a merge itself adds.
+- Fixed two sessions that claim one file at the same moment both getting it, a bad row in the claims file dropping the claims after it, a takeover made twice letting the displaced session back in, and a fresh claim shown as `-1 minutes` old.
+- Fixed the syntax guard refusing a Python file that opens with a byte order mark, a heredoc that a Python script reads as its data, and a `python3 -c` body that ends in a comment.
+- Fixed the secret scan missing a key in a file with an odd name (`say "hi"`), in one with old Mac line ends, in one that git takes for binary (UTF-16 too), in a line that a merge itself adds, and in a commit that `git replace` hides.
 - Fixed a `json.py` or `types.py` in the watched project being imported in place of Python's own, which switched every guard off.
 - Closed three shipped rule gaps: `wide-chmod` now checks the mode position for leading-zero/special-bit octal modes (`0777`, `4777`, `2777`, `1777`, any ending in `2`/`3`/`6`/`7`), combined symbolic modes (`a+rwx`, `ugo+w`, `go+w`, `o+r-x+w`), and `-Rf` (while fixing false refusals on filenames like `chmod 644 777` and `chmod 644 a+w.txt`); `blanket-git-stage` now refuses `:/`, `:/*`/`*`, `./*`, `**`, `**/*`, and quoted `'*'`/`"*"`; `curl-pipe-to-shell` now refuses multi-stage pipes (`| tee x | sh`), stdin interpreters (`python`, `python3`, `node`, `perl`, `ruby`), and process substitution (`bash <(curl ...)`, `source <(curl ...)`, `. <(wget ...)`), with an optional `commands` key in `guardrails.json` keeping unparseable-command matching scoped to `curl`/`wget`.
 - Fixed the shipped write matcher, which left out MultiEdit: if you copied the 1.2.0 wiring, add MultiEdit to its write matcher, or a MultiEdit walks past the file lock, the claims guard and the syntax guard.

@@ -19,7 +19,8 @@ both times.
 cites them.
 
 CI also lints, type-checks and holds branch coverage of the Python at 100%. The same
-checks here, with the pinned tools (`python3 -m pip install --group dev`):
+checks here, with the pinned tools (`python3 -m pip install --group dev`, which needs
+Python 3.11 and pip 25.1 or newer):
 
 ```bash
 ruff check . && ruff format --check . && mypy
