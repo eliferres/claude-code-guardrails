@@ -77,8 +77,10 @@ out, and an option counts in every spelling git takes. A push that forces (`-fu`
 `echo rm -rf x` and a commit message about `rm -rf` are not taken for the real thing.
 
 A rule covers the commands that its pattern opens with (`\brm\s+`), or those its
-`commands` list names. One with neither covers every command, and reads what they
-print or record as well.
+`commands` list names. It does not see an argument that holds a space or a sign such
+as `;`, since that is mostly text: `\bpsql\b.*DROP\s+TABLE` lets
+`psql -c 'DROP TABLE x'` pass. A rule with neither, such as `psql.*DROP\s+TABLE`,
+covers every command and reads all of it, what it prints or records included.
 
 A command the guard cannot read (an unclosed quote, a brace list of more than 1024
 words) is refused when its text names a command some rule covers, or holds a brace
@@ -108,7 +110,9 @@ the guard cannot work out.
 high-stakes (settings, hook scripts, the rules the agent reads every session)
 are refused unless an approval token names them. An entry of `file_lock.protected`
 is a path from the project's root, in which `*` stands for any text, slashes
-included; a folder stands for everything in it. The token covers one batch and
+included, and `?` and `[...]` work as in a shell (`app/[[]id]/*` for the folder
+`app/[id]`). A folder stands for everything in it; end it with a `/` if it is not
+there yet. The token covers one batch and
 expires, and `lock-approve` mints it, for a person to run after seeing the change.
 A live token from other work is not a yes for this one. On macOS, whose disks
 ignore case by default, protected names match without case, so `GUARDRAILS.JSON` is
@@ -442,15 +446,16 @@ are blocked, it is that you can still prove, months later, that they are.
 - A protected file can still be changed by a program or an option that is not on the list
   above (a script, `touch`, `tar`, `git checkout`, `curl -D`, `rsync --log-file` or
   `--remove-source-files`), by a download that keeps its own name (`curl -O`, `wget URL`)
-  or is sent to a folder by an option (`curl --output-dir`, `wget -P`), by copying a folder
-  over the one that holds it, through a link made earlier in the same command, and under a
-  name the guard cannot see:
+  or is sent to a folder by an option (`curl --output-dir`, `wget -P`), by `install` with
+  an owner or group written against its letter (`install -oroot`), by copying a folder
+  over the one that holds it, through a link made earlier in the same command, by the real
+  path of a protected folder that is a link, and under a name the guard cannot see:
   - one another program supplies: `find -exec`, `xargs`, a `$(...)` that is not named
     above, the paths inside a diff given to `patch`;
   - an argument (`$1`), an array, a `${...}` other than `${F}` and one with a default
     (`${F:-name}`), a value that a changed `IFS` splits, a `~user` path, and a variable
-    set outside the command, by arithmetic (`for ((i=0; ...))`), by `read`, by
-    `printf -v` or by `${F:=name}`;
+    set outside the command, in front of a function call (`F=x f`), by arithmetic
+    (`for ((i=0; ...))`), by `read`, by `printf -v` or by `${F:=name}`;
   - one that branches choose, once they allow more than 32 combinations.
 - Claims cover the file tools. A shell command neither claims a file nor is stopped by
   a claim.

@@ -15,6 +15,7 @@ Versions match the git tags.
 - Changed three shipped rules. `force-push-protected` also refuses `--mirror`, a forced push of every branch and the deletion of `main` or `master`; `blanket-git-stage` also refuses `..`; `curl-pipe-to-shell` also knows `csh`, `tcsh`, `fish`, `ash` and `mksh`. If you copied the kit, take the new patterns from `guardrails.json`.
 - Changed what a guard does with a payload it cannot read, with no `python3` that works, or with no verdict after 8 seconds: it refuses, where it used to let the call through or wait for the harness to give up.
 - Changed what a typo in `guardrails.json` costs. A rule with a mistake is left out and a setting of the wrong kind keeps its default, each with a warning, and the rest still holds; a list of one needs no brackets. A pattern that did not compile used to refuse every command, and `"file_lock": []` switched the lock off without a word.
+- Changed what a rule sees of the commands that it names: no longer an argument that holds a space. A rule of your own such as `\bpsql\b.*DROP\s+TABLE` now lets `psql -c 'DROP TABLE x'` pass; written as `psql.*DROP\s+TABLE` it reads whole commands.
 - Changed what follows a takeover: the displaced session is kept off that file for `takeover_ttl_seconds`, instead of taking it back with its next write.
 - Changed the test suite to run its topics side by side; `tests/run-tests.sh folders` runs one of them.
 
