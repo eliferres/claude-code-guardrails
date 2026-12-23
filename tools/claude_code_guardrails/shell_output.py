@@ -15,7 +15,7 @@ from .shell_words import SUBSTITUTION, UNKNOWN, ansi_c, plain
 # The texts a command may find on its input.
 Input = tuple[str, ...]
 
-_DIRECTIVE = re.compile(r"%(?:%|[-+ #0-9.*]*[A-Za-z])")
+_DIRECTIVE = re.compile(r"%(?:%|[-+ '#0-9.*]*[A-Za-z])")
 
 
 def as_text(word: Word) -> str:
@@ -63,18 +63,22 @@ def said(name: str, texts: list[str]) -> str:
 
 
 def _formatted(form: str, values: list[str]) -> str:
-    """What printf prints: its format, used again for as long as there are values."""
+    """What printf prints: its format, used again for as long as that takes up values."""
 
     def value(match: re.Match[str]) -> str:
         if match.group() == "%%":
             return "%"
-        text = values.pop(0) if values else ""
+        widths = match.group().count("*")  # each is a value too, before the one it is for
+        text = "".join(values[widths : widths + 1])
+        del values[: widths + 1]
         return ansi_c(text) if match.group().endswith("b") else text
 
-    text = _DIRECTIVE.sub(value, form)
-    while values and "%" in form.replace("%%", ""):
+    text = ""
+    while True:
+        left = len(values)
         text += _DIRECTIVE.sub(value, form)
-    return text
+        if len(values) in (0, left):
+            return text
 
 
 def file_text(word: Word) -> str:

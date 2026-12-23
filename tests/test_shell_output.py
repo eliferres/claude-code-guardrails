@@ -33,6 +33,9 @@ class PrintedTest(unittest.TestCase):
                 "printf '100%% %s' a": "100% a",
                 "printf '100%%' a": "100%",
                 "printf '%s %b' 'a\\tb' 'a\\tb'": "a\\tb a\tb",
+                'printf "%\'d|" 1000 2': "1000|2|",
+                "printf '%*s|' 5 a 3 b": "a|b|",
+                "printf '%(x)T' 5": "%(x)T",
             }
         )
 

@@ -203,6 +203,11 @@ refuses "130 two groups that open with ((, and a << in a subscript, hide nothing
   "((echo a); (rm -rf ~/x))" \
   "$(lines 'a[1<<2]=1' 'rm -rf ~/x')"
 
+# printf uses its format again while there are values left. This one took none, as the
+# guard read it, so the guard never came to an end.
+allows "144 a printf with a flag for grouped numbers is read" \
+  "printf \"%'d\\n\" 1234567"
+
 # The rules read a command without its wrappers, and once more with them.
 set_rule_pattern() {
   python3 - "$P/guardrails.json" "$1" <<'PY'
