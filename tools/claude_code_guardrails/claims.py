@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 from .config import Config, die, invocation, load_config_or_die, project_dir
 from .hook import Call, Refusal, read_call
-from .path_rules import matched_pattern
+from .path_rules import folded, matched_pattern
 from .state import append_row, exclusive, replace_file, state_file
 
 CLAIM_TTL_SECONDS = 1800
@@ -31,6 +31,10 @@ class Claim(NamedTuple):
     def minutes(self) -> int:
         """How long ago it was made."""
         return int((time.time() - self.since) // 60)
+
+    def holds(self, path: str) -> bool:
+        """Whether it is on this file."""
+        return folded(self.path) == folded(path)
 
 
 def _claims_file() -> str:
@@ -58,7 +62,7 @@ def _read_claims(config: Config) -> list[Claim]:
 
 
 def _write_claims(claims: list[Claim]) -> None:
-    rows = [f"{claim.since:.0f}\t{claim.session}\t{claim.path}\n" for claim in claims]
+    rows = [f"{int(claim.since)}\t{claim.session}\t{claim.path}\n" for claim in claims]
     replace_file(_claims_file(), "".join(rows))
 
 
@@ -68,7 +72,8 @@ def _claimed_path(path: str) -> str:
 
 def _marker(path: str) -> str:
     """The file that lists the sessions a takeover of this path displaced."""
-    return state_file("takeover-" + hashlib.sha1(path.encode("utf-8", "replace")).hexdigest()[:16])
+    name = folded(path).encode("utf-8", "replace")
+    return state_file("takeover-" + hashlib.sha1(name).hexdigest()[:16])
 
 
 def _displaced(path: str, config: Config) -> list[str]:
@@ -86,7 +91,7 @@ def _displaced(path: str, config: Config) -> list[str]:
 def _takes_claims(path: str, config: Config) -> bool:
     """Whether a file can be claimed: it is inside the project and not exempt."""
     root, exempt = project_dir(), config.section("claims").strings("exempt")
-    inside = bool(path) and _claimed_path(path).startswith(root + os.sep)
+    inside = bool(path) and folded(_claimed_path(path)).startswith(folded(root + os.sep))
     return inside and not matched_pattern(path, exempt, root)
 
 
@@ -103,17 +108,17 @@ def guard(call: Call, config: Config) -> Refusal | None:
     mine = _this_session(call)
     with exclusive("claims"):
         claims = _read_claims(config)
-        others = [claim for claim in claims if claim.path == path and claim.session != mine]
+        others = [claim for claim in claims if claim.holds(path) and claim.session != mine]
         if others:
-            return _held(others[-1])
+            return _held(others[-1], mine)
         if mine in _displaced(path, config):
-            return _taken_over(path)
-        kept = [claim for claim in claims if claim.path != path]
+            return _taken_over(path, mine)
+        kept = [claim for claim in claims if not claim.holds(path)]
         _write_claims([*kept, Claim(time.time(), mine, path)])
     return None
 
 
-def _held(claim: Claim) -> Refusal:
+def _held(claim: Claim, mine: str) -> Refusal:
     return Refusal(
         "claimed-by-another-session",
         f"BLOCKED by claims-guard: another session is already writing {claim.path}.\n"
@@ -123,53 +128,55 @@ def _held(claim: Claim) -> Refusal:
         f'    {invocation("claims-clear")} --session "{claim.session}" "{claim.path}"\n'
         "  If your work outranks theirs, take it over — logged, and what they were holding\n"
         "  is written to the takeover ledger so it can be picked up rather than lost:\n"
-        f'    {invocation("claims-takeover")} "{claim.path}" "<why yours wins>"',
+        f'    {invocation("claims-takeover")} --session "{mine}" "{claim.path}" "<why yours wins>"',
     )
 
 
-def _taken_over(path: str) -> Refusal:
+def _taken_over(path: str, mine: str) -> Refusal:
     return Refusal(
         "claim-taken-over",
         f"BLOCKED by claims-guard: another session took over {path}, which this session\n"
         "  was holding. The reason is the last entry for it in .guardrails/takeover-ledger.jsonl.\n"
         "  What this session had pending there is now that session's to carry. To take the\n"
         "  file back, say why in the same ledger:\n"
-        f'    {invocation("claims-takeover")} "{path}" "<why yours wins>"',
+        f'    {invocation("claims-takeover")} --session "{mine}" "{path}" "<why yours wins>"',
     )
 
 
 def clear(argv: list[str]) -> int:
     """`claims-clear [--session <id>] [path...]`: releases a session's claims."""
-    session, paths = _session_and_paths(argv)
+    session, named = _session_and_rest(argv)
+    if not session and not sys.stdin.isatty():
+        session = _ending_session().translate(_ESCAPES)
     if not session:
         die(
             f"usage: {invocation('claims-clear')} [--session <id>] [path...]\n"
             "        with no --session, the id comes from GUARDRAILS_SESSION_ID or a hook payload"
         )
     config = load_config_or_die()
+    paths = [_claimed_path(name) for name in named]
     with exclusive("claims"):
         claims = _read_claims(config)
         kept = [
             claim
             for claim in claims
-            if claim.session != session.translate(_ESCAPES) or (paths and claim.path not in paths)
+            if claim.session != session or (paths and not any(map(claim.holds, paths)))
         ]
         _write_claims(kept)
     print(f"Released {len(claims) - len(kept)} claim(s) held by {session}.")
     return 0
 
 
-def _session_and_paths(argv: list[str]) -> tuple[str, list[str]]:
-    session, paths = os.environ.get("GUARDRAILS_SESSION_ID") or "", []
+def _session_and_rest(argv: list[str]) -> tuple[str, list[str]]:
+    """The session that --session or the environment names, and the other arguments."""
+    session, rest = os.environ.get("GUARDRAILS_SESSION_ID") or "", []
     words = iter(argv)
     for word in words:
         if word == "--session":
             session = next(words, "")
         else:
-            paths.append(_claimed_path(word))
-    if not session and not sys.stdin.isatty():
-        session = _ending_session()
-    return session, paths
+            rest.append(word)
+    return session.translate(_ESCAPES), rest
 
 
 def _ending_session() -> str:
@@ -181,26 +188,30 @@ def _ending_session() -> str:
 
 
 def _end_claims(path: str, taker: str, config: Config) -> Claim | None:
-    """Ends every other session's claim on a file, and gives the newest of them."""
+    """Ends every other session's claim on a file, and gives the newest of them.
+
+    A session that an earlier takeover displaced stays displaced, unless it is the taker.
+    """
     with exclusive("claims"):
         claims = _read_claims(config)
-        ended = [each for each in claims if each.path == path and each.session != taker]
+        ended = [each for each in claims if each.holds(path) and each.session != taker]
         _write_claims([claim for claim in claims if claim not in ended])
-        replace_file(_marker(path), "".join(f"{claim.session}\n" for claim in ended))
+        kept_off = {*_displaced(path, config), *(claim.session for claim in ended)} - {taker}
+        replace_file(_marker(path), "".join(f"{session}\n" for session in sorted(kept_off)))
     return ended[-1] if ended else None
 
 
 def take_over(argv: list[str]) -> int:
-    """`claims-takeover <path> "<reason>"`: ends the other sessions' claims on a file."""
-    if len(argv) < 2:
+    """`claims-takeover [--session <id>] <path> "<reason>"`: ends the others' claims on a file."""
+    taker, words = _session_and_rest(argv)
+    if len(words) < 2:
         die(
-            f'usage: {invocation("claims-takeover")} <path> "<one-line reason>"\n'
+            f'usage: {invocation("claims-takeover")} [--session <id>] <path> "<one-line reason>"\n'
             "        the reason is the ledger entry a human reads later"
         )
-    path, reason = _claimed_path(argv[0]), argv[1]
+    path, reason = _claimed_path(words[0]), words[1]
     config = load_config_or_die()
     ttl = config.section("claims").number("takeover_ttl_seconds", TAKEOVER_TTL_SECONDS)
-    taker = os.environ.get("GUARDRAILS_SESSION_ID") or "cli"
     displaced = _end_claims(path, taker, config)
     append_row(
         "takeover-ledger.jsonl",
@@ -208,7 +219,7 @@ def take_over(argv: list[str]) -> int:
             "ts": int(time.time()),
             "file": path,
             "reason": reason,
-            "taken_by": taker,
+            "taken_by": taker or "cli",
             "displaced_session": displaced.session if displaced else None,
             "displaced_claim_age_seconds": int(time.time() - displaced.since)
             if displaced

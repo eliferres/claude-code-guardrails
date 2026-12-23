@@ -13,11 +13,14 @@ from collections.abc import Iterable
 FOLD_CASE = sys.platform == "darwin"
 
 
+def folded(path: str) -> str:
+    """A path in the form that every spelling of it shares."""
+    return path.lower() if FOLD_CASE else path
+
+
 def path_matches(name: str, pattern: str) -> bool:
     """Whether a name fits a glob, in which `*` crosses `/`."""
-    if FOLD_CASE:
-        name, pattern = name.lower(), pattern.lower()
-    return fnmatch.fnmatchcase(name, pattern)
+    return fnmatch.fnmatchcase(folded(name), folded(pattern))
 
 
 def is_pattern(text: str) -> bool:

@@ -8,7 +8,7 @@ from typing import NamedTuple
 
 from .config import Config, config_path, die, invocation, load_config_or_die, project_dir
 from .hook import Call, Refusal
-from .path_rules import matched_pattern
+from .path_rules import folded, matched_pattern
 from .state import append_row, replace_file, state_file
 
 TOKEN_TTL_SECONDS = 1800
@@ -23,10 +23,9 @@ class Token(NamedTuple):
 
     def covers(self, path: str) -> bool:
         """Whether it names the file, or a folder that holds it."""
-        real = os.path.realpath(path)
-        return any(
-            real == each or (each.endswith("/") and real.startswith(each)) for each in self.files
-        )
+        real = folded(os.path.realpath(path))
+        named = map(folded, self.files)
+        return any(real == each or (each.endswith("/") and real.startswith(each)) for each in named)
 
 
 def _token_file() -> str:

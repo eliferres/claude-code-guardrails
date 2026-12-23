@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import stat
 import time
+from unittest import mock
 
 from claude_code_guardrails.lock import Token, read_token
 
@@ -48,6 +49,14 @@ class LockTest(ProjectCase):
         self.assertEqual(self.attempt().code, 0)
         self.assertEqual(self.attempt("rules/new.md").code, 0)
         self.assertEqual(self.attempt("tools/a.sh").code, 2)
+
+    def test_on_a_disk_that_ignores_case_so_does_a_token(self) -> None:
+        self.write("rules/case.md", "")
+        self.job("lock-approve", "x", str(self.project / "rules/case.md"))
+        with mock.patch("claude_code_guardrails.path_rules.FOLD_CASE", True):
+            self.assertEqual(self.attempt("rules/CASE.md").code, 0)
+        with mock.patch("claude_code_guardrails.path_rules.FOLD_CASE", False):
+            self.assertEqual(self.attempt("rules/CASE.md").code, 2)
 
     def test_a_token_names_the_file_a_link_leads_to(self) -> None:
         os.symlink("../notes/n.txt", self.project / "rules/linked.md")

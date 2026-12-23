@@ -47,14 +47,35 @@ class GuardTest(ClaimsCase):
         self.assertEqual(said.code, 2)
         self.assertIn("holder: a (claimed 1 minutes ago)", said.err)
         self.assertIn(f'claims-clear --session "a" "{self.project}/{FILE}"', said.err)
-        self.assertIn(f'claims-takeover "{self.project}/{FILE}"', said.err)
+        self.assertIn(f'claims-takeover --session "b" "{self.project}/{FILE}"', said.err)
         self.age(40)
         self.assertEqual(self.attempt("b").code, 0)
+
+    def test_a_claim_is_never_from_the_future(self) -> None:
+        now = int(time.time())
+        for seconds in (0.4, 0.6):
+            with mock.patch("time.time", return_value=now + seconds):
+                self.attempt("a")
+                self.assertIn("(claimed 0 minutes ago)", self.attempt("b").err)
 
     def test_two_names_of_one_file_are_one_claim(self) -> None:
         os.symlink("n.txt", self.project / "notes/link")
         self.attempt("a", "notes/link")
         self.assertEqual(self.attempt("b").code, 2)
+
+    def test_on_a_disk_that_ignores_case_so_do_claims(self) -> None:
+        upper = str(self.project / "NOTES/N.TXT")
+        with mock.patch("claude_code_guardrails.path_rules.FOLD_CASE", True):
+            self.attempt("a")
+            self.assertEqual(self.attempt("b", "NOTES/N.TXT").code, 2)
+            self.job("claims-takeover", "--session", "b", upper, "why")
+            self.assertEqual(self.attempt("a").code, 2)
+            self.attempt("b")
+            ran = self.job("claims-clear", "--session", "b", upper)
+            self.assertEqual(ran.out, "Released 1 claim(s) held by b.\n")
+        with mock.patch("claude_code_guardrails.path_rules.FOLD_CASE", False):
+            self.attempt("a", "new/x")
+            self.assertEqual(self.attempt("b", "new/X").code, 0)
 
     def test_what_needs_no_claim(self) -> None:
         for name in ("x.log", str(self.base / "elsewhere")):
@@ -130,6 +151,24 @@ class TakeoverTest(ClaimsCase):
         self.assertEqual((row["reason"], row["taken_by"]), ("release is blocked", "b"))
         self.assertEqual(row["displaced_session"], "a")
         self.assertLess(row["displaced_claim_age_seconds"], 5)
+
+    def test_a_second_takeover_lets_no_displaced_session_back(self) -> None:
+        self.attempt("a")
+        self.take_over()
+        self.take_over()
+        self.assertEqual(self.attempt("a").code, 2)
+        self.assertEqual(self.attempt("b").code, 0)
+        self.take_over("c")
+        self.assertEqual([self.attempt(name).code for name in "abc"], [2, 2, 0])
+
+    def test_a_displaced_session_can_take_the_file_back(self) -> None:
+        self.attempt("a")
+        self.take_over()
+        self.assertIn('claims-takeover --session "a" ', self.attempt("a").err)
+        path = str(self.project / FILE)
+        self.job("claims-takeover", "--session", "a", path, "mine is a hotfix")
+        self.assertEqual(self.attempt("a").code, 0)
+        self.assertEqual(self.rows("takeover-ledger.jsonl")[-1]["taken_by"], "a")
 
     def test_the_displaced_session_may_return_once_the_takeover_runs_out(self) -> None:
         self.attempt("a")
