@@ -170,8 +170,9 @@ class TempTest(WriteCase):
 
     def setUp(self) -> None:
         super().setUp()
-        # The project of a test lies in a real temp folder, so these name one that does not.
+        # The folders of a test lie in a real temp folder, so these name some that do not.
         os.symlink("/usr", self.base / "temp/out")
+        os.environ["HOME"] = "/home/someone"
 
     def test_a_line_that_only_deletes_in_temp(self) -> None:
         for text in (

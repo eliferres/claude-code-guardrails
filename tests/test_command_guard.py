@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import Any, ClassVar
 
 from tests.support import SHIPPED, ProjectCase
@@ -24,6 +25,10 @@ class CommandGuardCase(ProjectCase):
 
 
 class ShippedRulesTest(CommandGuardCase):
+    def setUp(self) -> None:
+        super().setUp()
+        os.environ["HOME"] = "/home/someone"  # a test's own lies in temp, where deletes pass
+
     def test_each_rule_refuses_what_it_is_for(self) -> None:
         for command, rule in {
             "rm -rf ~/x": "recursive-force-delete",
